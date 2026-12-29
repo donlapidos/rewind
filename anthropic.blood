@@ -3,6 +3,9 @@ namespace rewind
 
 pub const API_URL: str = "https://api.anthropic.com/v1/messages"
 pub const API_VERSION: str = "2026-10-21"
+/// If the model declines a request (stop_reason "refusal"), the API retries it on a fallback
+/// model chosen by refusal category, so an agent run does not dead-end.
+pub const FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
 
 /// How to authenticate: an API key (`x-api-key`) or an OAuth access token (`Authorization: Bearer`).
 pub struct Credential {
@@ -41,8 +44,9 @@ pub layer Model.Anthropic(move cred: Credential): Model needs { http.Client } {
 priv fn build_http_request(cred: Credential, req: std.json.Value) -> http.ClientRequest fails { http.InvalidHeader } {
     let r = http.ClientRequest.post(API_URL)
         .with_header("anthropic-version", API_VERSION)?
+        .with_header("anthropic-beta", FALLBACK_BETA)?
         .with_header("content-type", "application/json")?
-        .with_json_body(req.encode())
+        .with_json_body(with_fallbacks(req.encode()))
         .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 600_000, total_ms: 900_000, idle_ms: 600_000 })
         .with_max_response_bytes(32 * 1024 * 1024)
     if cred.bearer { r.with_bearer(cred.secret)? } else { r.with_header("x-api-key", cred.secret)? }
@@ -71,4 +75,18 @@ pub fn clip(s: str, n: u64) -> str {
     let cut = s.floor_char_boundary(n)
     let head: view str = s[..cut]
     "${head.to_owned()}…"
+}
+
+/// Adds `"fallbacks":"default"` to an encoded request object. It is added here, below the
+/// recorder, so recorded requests (and their fingerprints) stay provider-neutral.
+pub fn with_fallbacks(body: str) -> str {
+    if !body.starts_with("{") || body.len() < 3 { return body.clone() }
+    let rest: view str = body[1..]
+    "{\"fallbacks\":\"default\",${rest.to_owned()}"
+}
+
+test "fallbacks are added to the request body" {
+    assert with_fallbacks("{\"model\":\"m\"}") == "{\"fallbacks\":\"default\",\"model\":\"m\"}"
+    let _ = std.json.Value.parse(with_fallbacks("{\"a\":1}"))?
+    assert with_fallbacks("{}") == "{}"
 }
