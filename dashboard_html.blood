@@ -6,143 +6,235 @@ pub const DASHBOARD_HTML: str = r##"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>rewind — flight recorder for AI agents</title>
+<title>rewind · a flight recorder for AI agents</title>
 <style>
   :root {
-    --bg: #0c0d10; --panel: #13151a; --panel2: #191c22; --line: #262a33; --line2: #323743;
-    --text: #e8e6e1; --dim: #9a9ca3; --faint: #6b6e76;
-    --rec: #ff4d3d; --model: #a78bfa; --tool: #2dd4bf; --fault: #f87171; --retry: #fbbf24;
-    --ok: #4ade80; --div: #fb923c; --tape: #60a5fa;
+    --bg: #0c0d10; --panel: #13151a; --panel2: #1a1d24; --line: #262a33; --line2: #363b47;
+    --text: #ebe9e4; --dim: #a3a5ac; --faint: #7d8089;
+    --rec: #ff4d3d; --model: #b19cfc; --tool: #3dd9c4; --fault: #fb7d7d; --retry: #fbc24a;
+    --ok: #5ee08f; --div: #fd9e57; --link: #7cb4fb;
     --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
-    --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --ease: cubic-bezier(.16, 1, .3, 1);
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.55 var(--sans); }
   button, input, textarea { font: inherit; color: inherit; }
-  .app { display: grid; grid-template-columns: 320px 1fr; grid-template-rows: 56px 1fr; height: 100vh; }
-  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  .logo { font: 700 18px/1 var(--mono); letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
-  .logo .mark { color: var(--rec); letter-spacing: -0.2em; }
-  .tagline { color: var(--dim); font-size: 13px; }
+  ::selection { background: rgba(255,77,61,.35); color: #fff; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 6px; }
+  * { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; } ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 10px; border: 3px solid var(--bg); }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  svg.i.fill { fill: currentColor; stroke: none; }
+  a.lnk, button.lnk { color: var(--link); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(124,180,251,.4); }
+  a.lnk:hover, button.lnk:hover { text-decoration-color: var(--link); }
+
+  .app { display: grid; grid-template-columns: 300px 1fr; grid-template-rows: 56px 1fr; height: 100vh; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .logo { font: 700 18px/1 var(--mono); letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
+  .logo svg { width: 20px; height: 20px; color: var(--rec); }
+  .tagline { color: var(--dim); font-size: 13.5px; }
   .spacer { flex: 1; }
-  .live { display: flex; align-items: center; gap: 8px; color: var(--dim); font: 12px var(--mono); }
+  .hbtn { display: inline-flex; align-items: center; gap: 7px; background: none; border: 1px solid var(--line2); border-radius: 8px; padding: 6px 11px; cursor: pointer; color: var(--dim); font-size: 13px; }
+  .hbtn:hover { color: var(--text); border-color: var(--faint); }
+  .live { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 12.5px; }
+  .dot:not(.on) { display: none; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-  .dot.on { background: var(--rec); box-shadow: 0 0 0 0 rgba(255,77,61,.6); animation: pulse 1.6s infinite; }
-  @keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(255,77,61,0); } 100% { box-shadow: 0 0 0 0 rgba(255,77,61,0); } }
+  .dot.on { background: var(--rec); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,77,61,.55); } 70% { box-shadow: 0 0 0 7px rgba(255,77,61,0); } 100% { box-shadow: 0 0 0 0 rgba(255,77,61,0); } }
 
   aside { border-right: 1px solid var(--line); overflow-y: auto; background: var(--panel); }
-  .side-h { padding: 14px 16px 8px; font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
-  .run { display: block; width: 100%; text-align: left; background: none; border: 0; border-left: 2px solid transparent; padding: 10px 14px 10px 14px; cursor: pointer; }
+  .side-h { padding: 16px 16px 6px; font-size: 12px; font-weight: 600; color: var(--faint); }
+  .side-note { padding: 0 16px 10px; font-size: 12px; color: var(--faint); }
+  .run { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 10px 16px; cursor: pointer; border-radius: 0; }
   .run:hover { background: var(--panel2); }
-  .run.sel { background: var(--panel2); border-left-color: var(--rec); }
-  .run.child { padding-left: 30px; }
-  .run .rid { font: 12px var(--mono); color: var(--dim); display: flex; gap: 8px; align-items: center; }
-  .run .rtask { margin-top: 2px; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .run.child .rtask { color: var(--dim); }
-  .pill { font: 600 10px/1 var(--mono); padding: 3px 6px; border-radius: 4px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: .04em; }
-  .pill.ok { color: var(--ok); } .pill.err { color: var(--fault); } .pill.div { color: var(--div); } .pill.f { color: var(--retry); } .pill.rec { color: var(--rec); }
+  .run.sel { background: var(--panel2); box-shadow: inset 1px 0 0 var(--rec); }
+  .run.child { padding-left: 34px; position: relative; }
+  .run.child::before { content: ""; position: absolute; left: 21px; top: 0; bottom: 0; width: 1px; background: var(--line2); }
+  .run .rtask { font-size: 13.5px; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .run.child .rtask { color: var(--dim); font-size: 13px; }
+  .run .rmeta { margin-top: 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--faint); }
+  .chip { font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 7px; border-radius: 999px; background: rgba(255,255,255,.04); border: 1px solid currentColor; }
+  .chip.ok { color: var(--ok); } .chip.err { color: var(--fault); } .chip.div { color: var(--div); } .chip.f { color: var(--retry); } .chip.rec { color: var(--rec); } .chip.demo { color: var(--faint); }
 
   main { overflow-y: auto; }
-  .wrap { max-width: 1100px; margin: 0 auto; padding: 28px 32px 80px; }
-  .empty { max-width: 720px; margin: 8vh auto; padding: 0 32px; }
-  .empty h1 { font: 600 28px/1.2 var(--sans); margin: 0 0 12px; letter-spacing: -0.02em; }
-  .empty p { color: var(--dim); font-size: 15px; }
-  .ideas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 28px 0; }
-  .idea { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: var(--panel); }
-  .idea b { display: block; font: 600 13px var(--mono); margin-bottom: 6px; }
-  .idea span { color: var(--dim); font-size: 13px; }
-  code, .mono { font-family: var(--mono); font-size: 12.5px; }
-  .cmd { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12.5px var(--mono); color: var(--text); margin: 6px 0; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 36px 96px; }
 
-  .crumbs { font: 12px var(--mono); color: var(--faint); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .crumbs a { color: var(--tape); cursor: pointer; text-decoration: none; }
-  h2.task { font: 600 22px/1.3 var(--sans); letter-spacing: -0.015em; margin: 8px 0 18px; }
-  .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .tile { background: var(--panel); padding: 14px 16px; }
-  .tile .k { font: 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
-  .tile .v { font: 600 22px/1.2 var(--mono); margin-top: 4px; }
-  .tile .s { font-size: 12px; color: var(--dim); }
+  /* guide */
+  .guide { border: 1px solid var(--line2); border-radius: 12px; background: linear-gradient(180deg, #171a21, var(--panel)); padding: 18px 20px 16px; margin-bottom: 28px; }
+  .guide-top { display: flex; align-items: baseline; gap: 12px; }
+  .guide h3 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+  .guide .sub { color: var(--dim); font-size: 13.5px; margin: 4px 0 14px; max-width: 72ch; }
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; border-top: 1px solid var(--line); }
+  .step { padding: 14px 16px 4px 0; border-right: 1px solid var(--line); margin-right: 16px; }
+  .step:last-child { border-right: 0; margin-right: 0; }
+  .step .sn { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; }
+  .step .sn i { font-style: normal; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; border: 1px solid var(--line2); color: var(--dim); }
+  .step.done .sn i { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+  .step p { margin: 6px 0 10px; color: var(--dim); font-size: 13px; }
+  .xbtn { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 12.5px; }
+  .xbtn:hover { color: var(--text); }
 
-  .actions { display: flex; gap: 10px; margin: 18px 0; flex-wrap: wrap; align-items: center; }
-  .btn { background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 14px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 13px; }
-  .btn:hover { border-color: var(--dim); }
+  /* run header */
+  h2.task { font: 600 23px/1.3 var(--sans); letter-spacing: -0.015em; margin: 0; text-wrap: balance; }
+  .meta { font-size: 12.5px; color: var(--faint); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 0; }
+  .meta .num { font-size: 12px; }
+  .story { font-size: 15px; color: var(--text); margin: 16px 0 0; max-width: 72ch; }
+  .story b { font-weight: 600; }
+  .facts { display: flex; flex-wrap: wrap; gap: 0; margin: 16px 0 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .fact { padding: 10px 18px; border-right: 1px solid var(--line); }
+  .fact:last-child { border-right: 0; }
+  .fact .v { font: 600 16px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+  .fact .k { font-size: 12px; color: var(--faint); }
+
+  /* actions */
+  .section-h { font-size: 13px; font-weight: 600; color: var(--dim); margin: 32px 0 10px; }
+  .actions { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .act { display: grid; grid-template-columns: 210px 1fr; gap: 18px; align-items: center; padding: 14px 16px; border-top: 1px solid var(--line); }
+  .act:first-child { border-top: 0; }
+  .act p { margin: 0; color: var(--dim); font-size: 13.5px; }
+  .act p b { color: var(--text); font-weight: 600; }
+  .btn { background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 14px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; justify-content: center; font-weight: 600; font-size: 13.5px; transition: border-color .15s, background .15s; }
+  .btn:hover { border-color: var(--faint); }
   .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
   .btn.primary:hover { background: #fff; }
-  .btn:disabled { opacity: .5; cursor: wait; }
-  .knob { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font: 12px var(--mono); }
-  .knob input { width: 56px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 8px; font: 12px var(--mono); }
+  .btn:disabled { opacity: .55; cursor: progress; }
+  .act .btn { width: 100%; justify-content: flex-start; }
+  .inl { width: 52px; background: var(--bg); border: 1px solid var(--line2); border-radius: 6px; padding: 2px 6px; font: 12.5px var(--mono); color: var(--text); text-align: center; }
+  .editor { padding: 0 16px 16px; display: none; }
+  .editor.on { display: block; }
+  textarea.sys { width: 100%; min-height: 150px; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; padding: 12px; font: 12.5px/1.55 var(--mono); resize: vertical; }
+  .editor .row { display: flex; gap: 12px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .editor .hint { color: var(--faint); font-size: 12.5px; }
 
-  .verdict { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 0 0 18px; background: var(--panel); display: grid; gap: 10px; }
-  .verdict.ok { border-color: rgba(74,222,128,.4); }
-  .verdict.bad { border-color: rgba(251,146,60,.5); }
-  .verdict .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-  .verdict .big { font: 700 15px var(--mono); letter-spacing: .04em; }
-  .verdict.ok .big { color: var(--ok); } .verdict.bad .big { color: var(--div); }
-  .verdict .facts { display: flex; gap: 18px; flex-wrap: wrap; font: 12px var(--mono); color: var(--dim); }
-  .verdict .facts b { color: var(--text); font-weight: 600; }
-  .seeds { display: flex; flex-wrap: wrap; gap: 4px; }
-  .seed { width: 22px; height: 22px; border-radius: 4px; display: grid; place-items: center; font: 10px var(--mono); color: var(--bg); }
+  /* results */
+  .results:empty { display: none; }
+  .results { margin-top: 14px; display: grid; gap: 12px; }
+  .verdict { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; background: var(--panel); animation: enter .5s var(--ease); }
+  @keyframes enter { from { opacity: 0; transform: translateY(-6px); clip-path: inset(0 0 30% 0 round 12px); } to { opacity: 1; transform: none; clip-path: inset(0 0 0 0 round 12px); } }
+  .verdict.ok { border-color: rgba(94,224,143,.35); background: linear-gradient(180deg, rgba(94,224,143,.06), var(--panel) 60%); }
+  .verdict.bad { border-color: rgba(253,158,87,.45); background: linear-gradient(180deg, rgba(253,158,87,.07), var(--panel) 60%); }
+  .verdict .head { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
+  .verdict.ok .head svg { color: var(--ok); } .verdict.bad .head svg { color: var(--div); }
+  .verdict .body { margin: 6px 0 0; color: var(--text); font-size: 14px; max-width: 75ch; }
+  .verdict .why { margin: 8px 0 0; color: var(--dim); font-size: 13px; max-width: 75ch; }
+  .verdict .why b { color: var(--text); font-weight: 600; }
+  .verdict .foot { margin-top: 10px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--faint); }
+  .seeds { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }
+  .seed { width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center; font: 600 10.5px var(--mono); color: #0c0d10; cursor: default; }
   .seed.ok { background: var(--ok); } .seed.bad { background: var(--div); }
-  textarea.sys { width: 100%; min-height: 140px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 12px; font: 12.5px/1.5 var(--mono); resize: vertical; }
 
-  .tape { margin: 24px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; }
-  .tape-top { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-  .tape-top .label { font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
+  /* answer */
+  .answer { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 14px 18px; white-space: pre-wrap; font-size: 14px; max-width: 80ch; }
+  .answer.err { border-color: rgba(251,125,125,.4); font: 12.5px/1.55 var(--mono); }
+
+  /* timeline */
+  .timeline { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 14px 16px; }
+  .tl-top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .transport { display: flex; gap: 4px; }
-  .transport button { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; width: 32px; height: 28px; cursor: pointer; font: 12px var(--mono); }
-  .transport button:hover { border-color: var(--dim); }
-  .reel { display: flex; gap: 3px; align-items: stretch; height: 34px; }
-  .cell { flex: 1 1 0; min-width: 6px; border-radius: 3px; cursor: pointer; opacity: .55; transition: opacity .15s, transform .15s; position: relative; }
-  .cell:hover { opacity: .9; }
-  .cell.at { opacity: 1; transform: scaleY(1.15); outline: 2px solid var(--text); outline-offset: 1px; }
+  .transport button { background: var(--panel2); border: 1px solid var(--line2); border-radius: 7px; width: 34px; height: 30px; cursor: pointer; display: grid; place-items: center; color: var(--text); }
+  .transport button:hover { border-color: var(--faint); }
+  .transport button.play { width: 74px; display: inline-flex; gap: 6px; justify-content: center; align-items: center; font-size: 13px; font-weight: 600; }
+  .reel { display: flex; gap: 3px; height: 30px; }
+  .cell { flex: 1 1 0; min-width: 6px; border-radius: 4px; cursor: pointer; opacity: .5; transition: opacity .15s, transform .25s var(--ease); border: 0; padding: 0; }
+  .cell:hover { opacity: .85; }
+  .cell.at { opacity: 1; transform: scaleY(1.22); box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--text); }
   .k-model { background: var(--model); } .k-tool { background: var(--tool); } .k-fault { background: var(--fault); }
   .k-retry { background: var(--retry); } .k-diverged { background: var(--div); } .k-mark { background: var(--line2); }
-  .legend { display: flex; gap: 14px; margin-top: 10px; font: 11px var(--mono); color: var(--faint); flex-wrap: wrap; }
-  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .caption { margin-top: 12px; min-height: 22px; font-size: 14px; color: var(--text); display: flex; gap: 10px; align-items: baseline; }
+  .caption .num { color: var(--faint); font-size: 12px; flex: none; }
+  .legend { display: flex; gap: 16px; margin-top: 10px; font-size: 12px; color: var(--faint); flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 
-  .events { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  /* steps list */
+  .events { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
   .ev { border-top: 1px solid var(--line); background: var(--panel); }
   .ev:first-child { border-top: 0; }
-  .ev.at { background: var(--panel2); box-shadow: inset 3px 0 0 var(--text); }
-  .ev-row { display: grid; grid-template-columns: 44px 88px 70px 1fr auto; gap: 10px; padding: 10px 14px; cursor: pointer; align-items: center; }
-  .ev-row .n { font: 12px var(--mono); color: var(--faint); }
-  .ev-row .kind { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .05em; }
-  .ev-row .src { font: 11px var(--mono); color: var(--faint); }
-  .ev-row .src.tape { color: var(--tape); } .ev-row .src.live { color: var(--rec); } .ev-row .src.injected { color: var(--fault); }
-  .ev-row .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; }
-  .ev-row .ms { font: 11px var(--mono); color: var(--faint); }
+  .ev.at { background: var(--panel2); }
+  .ev-row { display: grid; grid-template-columns: 34px 92px 1fr auto; gap: 12px; padding: 10px 16px; cursor: pointer; align-items: center; width: 100%; background: none; border: 0; text-align: left; }
+  .ev-row:hover { background: rgba(255,255,255,.02); }
+  .ev-row .n { font: 12px var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
+  .who { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+  .who svg { width: 14px; height: 14px; }
+  .ev-row .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+  .ev-row .src { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+  .ev-row .src.live { color: var(--rec); } .ev-row .src.injected { color: var(--fault); }
   .c-model { color: var(--model); } .c-tool { color: var(--tool); } .c-fault { color: var(--fault); } .c-retry { color: var(--retry); }
-  .c-diverged { color: var(--div); } .c-run_start, .c-run_end, .c-replay_of { color: var(--dim); }
-  .ev-body { display: none; padding: 4px 14px 16px 158px; }
+  .c-diverged { color: var(--div); } .c-mark { color: var(--dim); } .q { color: var(--dim); }
+  .ev-body { display: none; padding: 2px 16px 18px 154px; }
   .ev.open .ev-body { display: block; }
-  .blk { margin: 8px 0; }
-  .blk .t { font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
-  pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto; }
-  .say { white-space: pre-wrap; background: var(--bg); border-left: 2px solid var(--model); padding: 8px 12px; border-radius: 0 6px 6px 0; font-size: 13.5px; }
-  .call { font: 12px var(--mono); color: var(--tool); margin: 6px 0 2px; }
-  .diffgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .del { background: rgba(248,113,113,.12); } .add { background: rgba(74,222,128,.12); }
-  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--line2); padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; }
-  @media (max-width: 900px) { .app { grid-template-columns: 1fr; } aside { display: none; } .tiles { grid-template-columns: repeat(2, 1fr); } .ideas { grid-template-columns: 1fr; } .ev-body { padding-left: 14px; } }
+  .blk { margin: 10px 0 0; }
+  .blk .t { font-size: 12px; font-weight: 600; color: var(--faint); margin-bottom: 4px; }
+  .blk .t span { font-weight: 400; }
+  pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12px/1.6 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto; }
+  .say { white-space: pre-wrap; background: rgba(177,156,252,.07); border: 1px solid rgba(177,156,252,.2); padding: 9px 12px; border-radius: 8px; font-size: 13.5px; }
+  .call { font: 12px var(--mono); color: var(--tool); margin: 8px 0 3px; }
+  .tech { font-size: 12px; color: var(--faint); }
+  .del { background: rgba(251,125,125,.14); color: #ffd6d6; } .add { background: rgba(94,224,143,.14); color: #d8ffe6; }
+
+  /* empty */
+  .empty { max-width: 720px; margin: 9vh auto; padding: 0 32px; }
+  .empty h1 { font: 600 28px/1.25 var(--sans); margin: 0 0 12px; letter-spacing: -0.02em; text-wrap: balance; }
+  .empty p { color: var(--dim); font-size: 15px; }
+  .cmd { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12.5px var(--mono); margin: 6px 0 14px; }
+
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--line2); padding: 10px 14px; border-radius: 10px; font-size: 13px; display: none; box-shadow: 0 10px 30px rgba(0,0,0,.45); max-width: 420px; }
+  @media (max-width: 960px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: 56px auto 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 190px; }
+    .tagline { display: none; }
+    .wrap { padding: 22px 18px 80px; }
+    .steps { grid-template-columns: 1fr 1fr; } .step:nth-child(2) { border-right: 0; margin-right: 0; }
+    .act { grid-template-columns: 1fr; gap: 8px; }
+    .ev-row { grid-template-columns: 28px 76px 1fr; } .ev-row .src { display: none; }
+    .ev-body { padding-left: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M11 6 4 12l7 6V6Z"/><path d="M20 6l-7 6 7 6V6Z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l12-7L7 5Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-first" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-8 6 8 6V6Z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m14 6 4 4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></symbol>
+  <symbol id="i-fork" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3.5-11 7.5"/></symbol>
+  <symbol id="i-ai" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.5 5.5a4 4 0 0 0 5 5L12 18a2.1 2.1 0 0 1-3-3l7.5-7.5"/><path d="M9 15l-4.5 4.5"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4h11l-2 4 2 4H5"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><path d="M12 17.2h.01"/></symbol>
+</svg>
 <div class="app">
   <header>
-    <div class="logo"><span class="mark">◀◀</span> rewind</div>
-    <div class="tagline">flight recorder for AI agents: record every run, replay it offline, break it on purpose</div>
+    <div class="logo"><svg class="i"><use href="#i-rewind"/></svg>rewind</div>
+    <div class="tagline">A flight recorder for AI agents</div>
     <div class="spacer"></div>
-    <div class="live"><span class="dot" id="livedot"></span><span id="livetxt">idle</span></div>
+    <button class="hbtn" onclick="showGuide()"><svg class="i"><use href="#i-help"/></svg>How it works</button>
+    <div class="live" aria-live="polite"><span class="dot" id="livedot"></span><span id="livetxt"></span></div>
   </header>
-  <aside><div class="side-h">Runs</div><div id="runs"></div></aside>
+  <aside aria-label="Recordings">
+    <div class="side-h">Recordings</div>
+    <div class="side-note">Each run of the agent is recorded. Replays sit under the run they came from.</div>
+    <div id="runs"></div>
+  </aside>
   <main id="main"></main>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = (n) => Number(n || 0).toLocaleString();
-const state = { runs: [], sel: null, detail: null, at: -1, open: new Set(), playing: null, results: {} };
+const icon = (name, cls = "") => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : (many || one + "s")}`;
+const state = { runs: [], sel: null, detail: null, at: -1, open: new Set(), playing: null, results: {}, editing: false,
+  guide: localStorage.getItem("rewind.guide") !== "hidden", done: new Set(JSON.parse(localStorage.getItem("rewind.done") || "[]")) };
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -150,132 +242,217 @@ async function api(path, body) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); }
+function when(id) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(id || "");
+  if (!m) return "";
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+function markDone(step) { state.done.add(step); localStorage.setItem("rewind.done", JSON.stringify([...state.done])); }
 
 // ---- sidebar ---------------------------------------------------------------------
 async function loadRuns() {
   try { state.runs = await api("/api/runs"); } catch (e) { return; }
   const live = state.runs.some((r) => !r.stop);
   $("#livedot").classList.toggle("on", live);
-  $("#livetxt").textContent = live ? "recording" : `${state.runs.length} runs`;
+  $("#livetxt").textContent = live ? "Recording…" : "";
   renderSidebar();
   if (!state.sel && state.runs.length) select(state.runs.find((r) => !r.replay_of)?.id || state.runs[0].id);
   if (!state.runs.length) renderEmpty();
 }
-function pills(r) {
-  const p = [];
-  if (!r.stop) p.push('<span class="pill rec">rec</span>');
-  else if (r.diverged) p.push('<span class="pill div">diverged</span>');
-  else if (r.stop === "end_turn") p.push('<span class="pill ok">ok</span>');
-  else p.push(`<span class="pill err">${esc(r.stop)}</span>`);
-  if (r.faults) p.push(`<span class="pill f">${r.faults} faults</span>`);
-  return p.join(" ");
+function chips(r, child) {
+  const c = [];
+  if (!r.stop) c.push('<span class="chip rec">recording</span>');
+  else if (r.diverged) c.push('<span class="chip div">behavior changed</span>');
+  else if (r.stop === "end_turn") c.push(`<span class="chip ok">${child ? "reproduced" : "finished"}</span>`);
+  else c.push(`<span class="chip err">${r.stop === "error" ? "error" : esc(r.stop)}</span>`);
+  if (r.faults && !child) c.push(`<span class="chip f">${plural(r.faults, "outage")}</span>`);
+  if (/-demo/.test(r.id) && !child) c.push('<span class="chip demo">demo</span>');
+  return c.join("");
 }
 function renderSidebar() {
   const originals = state.runs.filter((r) => !r.replay_of);
   const kids = (id) => state.runs.filter((r) => r.replay_of === id);
   let html = "";
-  for (const r of originals) {
-    html += item(r, false);
-    for (const k of kids(r.id)) html += item(k, true);
-  }
+  for (const r of originals) { html += item(r, false); for (const k of kids(r.id)) html += item(k, true); }
   for (const r of state.runs.filter((r) => r.replay_of && !originals.some((o) => o.id === r.replay_of))) html += item(r, true);
-  $("#runs").innerHTML = html || '<div class="side-h" style="text-transform:none">No runs yet.</div>';
+  $("#runs").innerHTML = html || '<div class="side-note">Nothing recorded yet.</div>';
 }
 function item(r, child) {
-  const label = child ? (r.diverged ? "replay · diverged" : "replay") : esc(r.task || r.model);
-  return `<button class="run ${child ? "child" : ""} ${state.sel === r.id ? "sel" : ""}" onclick="select('${r.id}')">
-    <div class="rid">${esc(r.id)} ${pills(r)}</div><div class="rtask">${label}</div></button>`;
+  const label = child ? (r.diverged ? "Replay with new instructions" : "Replay") : esc(r.task || r.model);
+  return `<button class="run ${child ? "child" : ""} ${state.sel === r.id ? "sel" : ""}" onclick="select('${r.id}')" aria-current="${state.sel === r.id}">
+    <div class="rtask">${label}</div><div class="rmeta"><span>${when(r.id)}</span>${chips(r, child)}</div></button>`;
 }
 function renderEmpty() {
   $("#main").innerHTML = `<div class="empty">
-    <h1>Agents are hard to debug because no two runs are alike.</h1>
-    <p>Rewind records every model call and tool call an agent makes. A recorded run can be replayed offline, exactly, in milliseconds, then broken on purpose to prove the agent survives failures.</p>
-    <div class="ideas">
-      <div class="idea"><b>● record</b><span>Every effect lands on a tape: requests, responses, timings.</span></div>
-      <div class="idea"><b>◀◀ replay</b><span>Re-run from the tape with no API calls. Change a prompt and see exactly where behavior forks.</span></div>
-      <div class="idea"><b>⚡ chaos</b><span>Inject overloads and network drops; check the run still ends the same way.</span></div>
-    </div>
-    <p>Start with a scripted run (no API key needed):</p>
-    <div class="cmd">rewind demo</div>
-    <p>or record a live one:</p>
-    <div class="cmd">rewind scout --boards anthropic,figma --resume resume.md</div></div>`;
+    <h1>Nothing recorded yet</h1>
+    <p>Rewind records every step an AI agent takes, so any run can be replayed for free, stress-tested against outages, and compared against new instructions.</p>
+    <p>Record a scripted demo run (no API key needed):</p><div class="cmd">rewind demo</div>
+    <p>or record a real job search:</p><div class="cmd">rewind scout --boards anthropic,figma --resume resume.md</div></div>`;
 }
 
 // ---- a run -----------------------------------------------------------------------
 async function select(id) {
-  if (state.sel !== id) { state.at = -1; state.open = new Set(); stop(); }
+  if (state.sel !== id) { state.at = -1; state.open = new Set(); stop(); state.editing = false; }
   state.sel = id;
   renderSidebar();
   try { state.detail = await api(`/api/runs/${id}`); } catch (e) { toast(e.message); return; }
   renderRun();
 }
-function tile(k, v, s) { return `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || "&nbsp;"}</div></div>`; }
+function original() {
+  const s = state.detail?.summary;
+  return s?.replay_of ? s.replay_of : s?.id;
+}
+function storyOf(s) {
+  if (!s.stop) return `The agent is working right now. Steps appear below as they happen.`;
+  if (s.replay_of && s.diverged) return `This replay used <b>new instructions</b>. It matched the recording for ${plural(s.from_tape, "step")}, then the agent asked the AI something the recording doesn't have, so the replay stopped there.`;
+  if (s.replay_of) return `This replay re-ran the agent with every answer taken from the recording: <b>${plural(s.from_tape, "step")}, 0 live AI calls</b>, and it ended exactly like the original.`;
+  const out = s.stop === "end_turn" ? "finished with an answer" : s.stop === "error" ? "stopped with an error" : `stopped (${esc(s.stop)})`;
+  const faults = s.faults ? `, recovered from <b>${plural(s.faults, "simulated outage")}</b>` : "";
+  return `The agent called the AI <b>${plural(s.model_calls, "time")}</b> and used tools <b>${plural(s.tool_calls, "time")}</b>${faults}, and ${out}.`;
+}
+function fact(v, k) { return `<div class="fact"><div class="v">${v}</div><div class="k">${k}</div></div>`; }
 function renderRun() {
   const { summary: s, events } = state.detail;
   const sys = (events.find((e) => e.kind === "run_start")?.request?.system) || "";
-  const parent = s.replay_of ? `<span>replay of <a onclick="select('${s.replay_of}')">${esc(s.replay_of)}</a></span>` : "";
+  const isReplay = !!s.replay_of;
   const res = (state.results[s.id] || []).join("");
+  const scroll = $("#main").scrollTop;
   $("#main").innerHTML = `<div class="wrap">
-    <div class="crumbs"><span>${esc(s.id)}</span><span>·</span><span>${esc(s.model)}</span>${parent ? "<span>·</span>" + parent : ""}</div>
+    ${state.guide ? guideHtml() : ""}
     <h2 class="task">${esc(s.task)}</h2>
-    <div class="tiles">
-      ${tile("model calls", s.model_calls, s.from_tape ? `${s.from_tape} effects from tape` : "live")}
-      ${tile("tool calls", s.tool_calls, "")}
-      ${tile("tokens", fmt(s.input_tokens + s.output_tokens), `${fmt(s.input_tokens)} in · ${fmt(s.output_tokens)} out`)}
-      ${tile("faults absorbed", `${s.faults}`, `${s.retries} retries`)}
-      ${tile("effect time", (s.ms / 1000).toFixed(1) + "s", s.stop ? `stop: ${esc(s.stop)}` : "recording…")}
+    <div class="meta"><span>${when(s.id)}</span><span>·</span><span class="num">${esc(s.model)}</span>${isReplay ? `<span>·</span><span>replay of <button class="lnk" onclick="select('${s.replay_of}')">the original run</button></span>` : ""}</div>
+    <p class="story">${storyOf(s)}</p>
+    <div class="facts">
+      ${fact(s.model_calls, "AI calls")}${fact(s.tool_calls, "tool uses")}${fact(fmt(s.input_tokens + s.output_tokens), "tokens")}
+      ${isReplay ? fact(s.from_tape, "steps from recording") : fact(s.faults, "outages recovered")}
+      ${s.ms ? fact((s.ms / 1000).toFixed(1) + "s", isReplay ? "live AI time" : "AI and tool time") : ""}
     </div>
+
+    ${isReplay ? "" : `<div class="section-h">Try it on this recording</div>
     <div class="actions">
-      <button class="btn primary" id="b-replay" onclick="replay()">◀◀ Replay offline</button>
-      <button class="btn" id="b-chaos" onclick="chaos()">⚡ Chaos sweep</button>
-      <span class="knob">plans <input id="seeds" type="number" value="24" min="1" max="200"></span>
-      <span class="knob">fault rate % <input id="pct" type="number" value="40" min="0" max="90"></span>
-      <button class="btn" onclick="toggleEdit()">✎ Change prompt &amp; replay</button>
+      <div class="act"><button class="btn primary" id="b-replay" onclick="replay()">${icon("rewind")}Replay</button>
+        <p>Re-run the agent using the recorded answers. <b>No AI calls, no cost, same result</b>, so a bug seen once can be reproduced every time.</p></div>
+      <div class="act"><button class="btn" id="b-chaos" onclick="chaos()">${icon("bolt")}Stress test</button>
+        <p>Replay <input class="inl" id="seeds" type="number" value="24" min="1" max="200" aria-label="number of test runs"> times while making <input class="inl" id="pct" type="number" value="40" min="0" max="90" aria-label="failure rate percent">% of steps fail (AI overloaded, connection dropped). <b>Does the agent still finish the same way?</b></p></div>
+      <div class="act"><button class="btn" onclick="toggleEdit()" aria-expanded="${state.editing}">${icon("pen")}New instructions</button>
+        <p>Edit the agent's instructions and replay. Rewind shows <b>the exact step where its behavior changes</b>, before you pay for a live run.</p></div>
+      <div class="editor ${state.editing ? "on" : ""}" id="edit">
+        <textarea class="sys" id="sys" aria-label="agent instructions (system prompt)">${esc(sys)}</textarea>
+        <div class="row"><button class="btn primary" onclick="replay(true)">${icon("rewind")}Replay with these instructions</button>
+        <span class="hint">Tip: add a sentence such as “Only consider remote roles.”</span></div>
+      </div>
     </div>
-    <div id="edit" style="display:none; margin-bottom:18px">
-      <textarea class="sys" id="sys">${esc(sys)}</textarea>
-      <div class="actions" style="margin:10px 0 0"><button class="btn primary" onclick="replay(true)">Replay with this prompt</button>
-      <span class="knob">The tape answers only requests it has seen, so a changed prompt shows exactly where the run forks.</span></div>
-    </div>
-    <div id="results">${res}</div>
-    ${s.final_text ? `<div class="blk"><div class="t">final answer</div><div class="say">${esc(s.final_text)}</div></div>` : ""}
-    ${s.error ? `<div class="blk"><div class="t">error</div><pre>${esc(s.error)}</pre></div>` : ""}
-    <div class="tape">
-      <div class="tape-top"><span class="label">tape</span><div class="spacer"></div>
-        <div class="transport"><button title="start" onclick="seek(0)">⏮</button><button title="back" onclick="seek(state.at-1)">◀</button>
-        <button title="play" id="playbtn" onclick="play()">▶</button><button title="forward" onclick="seek(state.at+1)">▶▶</button></div></div>
-      <div class="reel">${events.map((e, i) => `<div class="cell ${kindClass(e)} ${i === state.at ? "at" : ""}" title="#${e.seq} ${esc(e.kind)} ${esc(e.name)}" onclick="seek(${i})"></div>`).join("")}</div>
-      <div class="legend"><span><i class="k-model"></i>model</span><span><i class="k-tool"></i>tool</span><span><i class="k-fault"></i>injected fault</span><span><i class="k-retry"></i>retry</span><span><i class="k-diverged"></i>diverged</span><span><i class="k-mark"></i>start / end</span></div>
+    <div class="results" id="results" aria-live="polite">${res}</div>`}
+
+    ${s.final_text ? `<div class="section-h">The agent's answer</div><div class="answer">${esc(s.final_text)}</div>` : ""}
+    ${s.error ? `<div class="section-h">Why it stopped</div><div class="answer err">${esc(s.replay_of && s.diverged ? "The agent asked something the recording has no answer for, and replays never call the live AI. Open the orange step below to see what changed." : s.error)}</div>` : ""}
+
+    <div class="section-h">Step by step</div>
+    <div class="timeline">
+      <div class="tl-top">
+        <div class="transport">
+          <button title="First step" aria-label="first step" onclick="seek(0)">${icon("first")}</button>
+          <button title="Previous step" aria-label="previous step" onclick="seek(state.at-1)">${icon("prev")}</button>
+          <button class="play" id="playbtn" onclick="play()">${state.playing ? icon("pause") + "Pause" : icon("play", "fill") + "Play"}</button>
+          <button title="Next step" aria-label="next step" onclick="seek(state.at+1)">${icon("next")}</button>
+        </div>
+      </div>
+      <div class="reel" role="group" aria-label="timeline">${events.map((e, i) => `<button class="cell ${kindClass(e)} ${i === state.at ? "at" : ""}" title="Step ${i + 1}: ${esc(who(e).label)}" aria-label="step ${i + 1}" onclick="seek(${i})"></button>`).join("")}</div>
+      <div class="caption" aria-live="polite">${state.at >= 0 ? `<span class="num">${state.at + 1} / ${events.length}</span><span>${gist(events[state.at])}</span>` : `<span class="q">Press Play to watch the agent work through the task, one step at a time.</span>`}</div>
+      <div class="legend"><span><i class="k-model"></i>AI call</span><span><i class="k-tool"></i>tool use</span><span><i class="k-fault"></i>simulated outage</span><span><i class="k-retry"></i>retry</span><span><i class="k-diverged"></i>behavior changed</span><span><i class="k-mark"></i>start / end</span></div>
     </div>
     <div class="events">${events.map(renderEvent).join("")}</div>
   </div>`;
+  $("#main").scrollTop = scroll;
 }
+
+// ---- guide -----------------------------------------------------------------------
+const STEPS = [
+  { key: "watch", title: "Watch it", text: "This is a recording of an AI agent searching job boards for you. Play it to see every decision it made.", btn: "Play the recording", run: () => { $(".timeline")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (!state.playing) play(); } },
+  { key: "replay", title: "Replay it", text: "Re-run the whole agent from the recording: free, instant, identical. That's what makes bugs reproducible.", btn: "Replay", run: () => replay() },
+  { key: "stress", title: "Break it", text: "Replay it many times with failures injected, and check the agent still recovers every time.", btn: "Run a stress test", run: () => chaos() },
+  { key: "change", title: "Change it", text: "Give the agent new instructions and see the exact step where its behavior changes.", btn: "Try new instructions", run: () => tryNewInstructions() },
+];
+function guideHtml() {
+  const inReplay = !!state.detail?.summary?.replay_of;
+  return `<section class="guide" aria-label="How Rewind works">
+    <div class="guide-top"><h3>What is this?</h3><div class="spacer"></div><button class="xbtn" onclick="hideGuide()">Hide</button></div>
+    <p class="sub">AI agents behave a little differently every run, which makes them hard to debug and risky to change. Rewind records every step an agent takes, so you can watch, replay and stress-test a run without calling the AI again. Four things to try, about a minute in all:</p>
+    <div class="steps">${STEPS.map((st, i) => `<div class="step ${state.done.has(st.key) ? "done" : ""}">
+      <div class="sn"><i>${state.done.has(st.key) ? "✓" : i + 1}</i>${st.title}</div><p>${st.text}</p>
+      ${inReplay && i > 0 ? `<button class="lnk" onclick="select('${original()}')">Open the original run</button>` : `<button class="btn" onclick="guideStep(${i})">${st.btn}</button>`}</div>`).join("")}</div>
+  </section>`;
+}
+function guideStep(i) { markDone(STEPS[i].key); STEPS[i].run(); }
+function hideGuide() { state.guide = false; localStorage.setItem("rewind.guide", "hidden"); renderRun(); }
+function showGuide() { state.guide = true; localStorage.removeItem("rewind.guide"); if (state.detail) { renderRun(); $("#main").scrollTop = 0; } }
+function tryNewInstructions() {
+  state.editing = true; renderRun();
+  const t = $("#sys");
+  if (t && !/remote/i.test(t.value)) t.value = t.value.trimEnd() + " Only consider remote roles.";
+  t?.scrollIntoView({ behavior: "smooth", block: "center" }); t?.focus();
+  toast("Added “Only consider remote roles.” to the instructions. Press “Replay with these instructions”.");
+}
+
+// ---- steps -----------------------------------------------------------------------
 function kindClass(e) { return ["model","tool","fault","retry","diverged"].includes(e.kind) ? `k-${e.kind}` : "k-mark"; }
+function who(e) {
+  switch (e.kind) {
+    case "model": return { label: "AI", icon: "ai", cls: "c-model" };
+    case "tool": return { label: "Tool", icon: "tool", cls: "c-tool" };
+    case "fault": return { label: "Outage", icon: "bolt", cls: "c-fault" };
+    case "retry": return { label: "Retry", icon: "retry", cls: "c-retry" };
+    case "diverged": return { label: "Changed", icon: "fork", cls: "c-diverged" };
+    case "run_end": return { label: "End", icon: "flag", cls: "c-mark" };
+    case "replay_of": return { label: "Replay", icon: "rewind", cls: "c-mark" };
+    default: return { label: "Start", icon: "play", cls: "c-mark" };
+  }
+}
+const TOOL_VERBS = { read_resume: "read the resume", list_jobs: "list open roles", get_job: "open a job posting", save_report: "save the shortlist" };
+const TOOL_WORDS = { read_resume: "Read the resume", list_jobs: "Listed open roles", get_job: "Opened a job posting", save_report: "Saved the shortlist" };
+function plainError(t) {
+  t = String(t || "").replace(/\s*\(injected[^)]*\)/, "").replace(/:?\s*injected by chaos/, "");
+  if (/replay is offline|tape has no answer/.test(t)) return "the recording has no answer for this new request, and replays never call the live AI";
+  if (/^529\b|overloaded/.test(t)) return "AI service overloaded";
+  if (/^429\b|rate.?limit/i.test(t)) return "rate limited";
+  return t;
+}
 function gist(e) {
   switch (e.kind) {
-    case "run_start": return `started ${esc(e.request?.model)}`;
-    case "replay_of": return `replay of ${esc(e.name)}${e.request?.chaos_seed ? ` · chaos seed ${e.request.chaos_seed} at ${e.request.percent}%` : ""}${e.request?.system_changed ? " · prompt changed" : ""}`;
+    case "run_start": return `Started the task`;
+    case "replay_of": return `Replaying the original run${e.request?.system_changed ? " with new instructions" : ""}${e.request?.chaos_seed ? `, with ${e.request.percent}% of steps failing` : ""}`;
     case "model": {
       const c = e.response?.content || [];
       const text = c.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
-      const calls = c.filter((b) => b.type === "tool_use").map((b) => b.name);
-      return [text ? `“${esc(text.slice(0, 120))}”` : "", calls.length ? `<span class="c-tool">→ ${calls.map(esc).join(", ")}</span>` : ""].filter(Boolean).join(" ") || esc(e.response?.stop_reason);
+      const calls = c.filter((b) => b.type === "tool_use").map((b) => TOOL_VERBS[b.name] || b.name);
+      if (!calls.length) return `Gave its final answer${text ? `: <span class="q">“${esc(text.slice(0, 110))}${text.length > 110 ? "…" : ""}”</span>` : ""}`;
+      return `${text ? `<span class="q">“${esc(text.slice(0, 90))}${text.length > 90 ? "…" : ""}”</span> ` : ""}Decided to <span class="c-tool">${calls.map(esc).join(", ")}</span>`;
     }
-    case "tool": return `<span class="c-tool">${esc(e.name)}</span> ${esc(JSON.stringify(e.request)).slice(0, 80)} ${e.error ? `<span class="c-fault">✕ ${esc(e.error)}</span>` : `→ ${esc((e.response?.output || "").split("\n")[0].slice(0, 90))}`}`;
-    case "fault": return `<span class="c-fault">${esc(e.name)}: ${esc(e.error)}</span>`;
-    case "retry": return `${esc(e.name)} retried after ${e.ms} ms <span class="c-faint">(${esc(e.error)})</span>`;
-    case "diverged": return `<span class="c-diverged">${esc(e.error)}</span>`;
-    case "run_end": return `finished: ${esc(e.response?.stop)} · ${e.response?.turns} turns · ${e.response?.tool_calls} tool calls`;
+    case "tool": {
+      const what = TOOL_WORDS[e.name] || `Ran ${esc(e.name)}`;
+      const arg = e.request?.job_id ? ` #${esc(e.request.job_id)}` : e.request?.board ? ` on ${esc(e.request.board)}` : "";
+      if (e.error) return `${what}${arg}: <span class="c-fault">failed: ${esc(e.error)}</span>`;
+      return `${what}${arg} <span class="q">→ ${esc((e.response?.output || "").split("\n")[0].slice(0, 80))}</span>`;
+    }
+    case "fault": return `<span class="c-fault">Simulated outage:</span> ${esc(plainError(e.error))}`;
+    case "retry": return `Waited ${(e.ms / 1000).toFixed(1)}s, then tried again <span class="q">(${esc(plainError(e.error))})</span>`;
+    case "diverged": return `<span class="c-diverged">Behavior changed:</span> the agent asked the AI something the recording doesn't have`;
+    case "run_end": {
+      const r = e.response || {};
+      return r.stop === "end_turn" ? `Finished after ${plural(r.turns, "turn")} and ${plural(r.tool_calls, "tool use")}` : `Stopped: ${esc(plainError(r.error || r.stop))}`;
+    }
   }
   return esc(e.kind);
 }
+const SRC = { tape: "from recording", live: "live", injected: "simulated" };
 function renderEvent(e, i) {
-  const open = state.open.has(i);
+  const open = state.open.has(i), w = who(e);
   return `<div class="ev ${open ? "open" : ""} ${i === state.at ? "at" : ""}" id="ev${i}">
-    <div class="ev-row" onclick="toggle(${i})"><span class="n">#${String(e.seq).padStart(2, "0")}</span>
-      <span class="kind c-${esc(e.kind)}">${esc(e.kind.replace("_", " "))}</span><span class="src ${esc(e.source)}">${esc(e.source)}</span>
-      <span class="sum">${gist(e)}</span><span class="ms">${e.ms ? e.ms + " ms" : ""}</span></div>
+    <button class="ev-row" onclick="toggle(${i})" aria-expanded="${open}"><span class="n">${i + 1}</span>
+      <span class="who ${w.cls}">${icon(w.icon)}${w.label}</span>
+      <span class="sum">${gist(e)}</span><span class="src ${esc(e.source)}">${SRC[e.source] || ""}${e.ms && e.kind !== "retry" ? ` · ${e.ms} ms` : ""}</span></button>
     <div class="ev-body">${open ? detail(e) : ""}</div></div>`;
 }
 function pretty(v) { return esc(JSON.stringify(v, null, 2)); }
@@ -284,39 +461,41 @@ function detail(e) {
     const c = e.response?.content || [];
     const msgs = e.request?.messages || [];
     const last = msgs[msgs.length - 1];
-    let html = `<div class="blk"><div class="t">fingerprint</div><code>${esc(e.fingerprint)}</code> · ${msgs.length} messages in context</div>`;
-    if (last) html += `<div class="blk"><div class="t">last message sent</div><pre>${pretty(last.content)}</pre></div>`;
-    html += `<div class="blk"><div class="t">response</div>`;
+    let html = "";
+    if (last) html += `<div class="blk"><div class="t">What the agent sent the AI last <span>(${plural(msgs.length, "message")} in the conversation so far)</span></div><pre>${esc(typeof last.content === "string" ? last.content : JSON.stringify(last.content, null, 2))}</pre></div>`;
+    html += `<div class="blk"><div class="t">What the AI answered</div>`;
     for (const b of c) {
       if (b.type === "text") html += `<div class="say">${esc(b.text)}</div>`;
-      else if (b.type === "tool_use") html += `<div class="call">→ ${esc(b.name)}</div><pre>${pretty(b.input)}</pre>`;
-      else if (b.type === "thinking") html += `<div class="call" style="color:var(--faint)">thinking block (kept for the next turn)</div>`;
+      else if (b.type === "tool_use") html += `<div class="call">uses ${esc(b.name)} with</div><pre>${pretty(b.input)}</pre>`;
     }
-    html += `</div><div class="blk"><div class="t">usage</div><code>${esc(JSON.stringify(e.response?.usage || {}))}</code></div>`;
+    const u = e.response?.usage || {};
+    html += `</div><div class="blk tech">${fmt(u.input_tokens)} tokens in · ${fmt(u.output_tokens)} out · request fingerprint <span class="num">${esc(e.fingerprint)}</span> (how replay matches this step to the recording)</div>`;
     return html;
   }
-  if (e.kind === "tool") return `<div class="blk"><div class="t">input</div><pre>${pretty(e.request)}</pre></div>
-    <div class="blk"><div class="t">${e.error ? "error" : "output"}</div><pre>${esc(e.error || e.response?.output)}</pre></div>`;
+  if (e.kind === "tool") return `<div class="blk"><div class="t">Input</div><pre>${pretty(e.request)}</pre></div>
+    <div class="blk"><div class="t">${e.error ? "Error" : "What the tool returned"}</div><pre>${esc(e.error || e.response?.output)}</pre></div>`;
   if (e.kind === "diverged") return divergence(e);
+  if (e.kind === "fault") return `<div class="blk tech">Rewind made this step fail on purpose, the way a real outage would. The next row shows how the agent handled it.</div>`;
+  if (e.kind === "retry") return `<div class="blk tech">The agent backs off and retries overloads, rate limits and dropped connections, up to 3 times per step.</div>`;
   return `<pre>${pretty({ request: e.request, response: e.response, error: e.error || undefined })}</pre>`;
 }
+const FIELD_NAMES = { system: "Instructions (system prompt)", messages: "Conversation", tools: "Available tools", model: "Model", max_tokens: "Length limit" };
 function divergence(e) {
   const want = e.response?.request || {}, got = e.request || {};
   const rows = [];
-  const keys = new Set([...Object.keys(want), ...Object.keys(got)]);
-  for (const k of keys) {
-    const a = JSON.stringify(want[k]), b = JSON.stringify(got[k]);
-    if (a === b) continue;
+  for (const k of new Set([...Object.keys(want), ...Object.keys(got)])) {
+    if (JSON.stringify(want[k]) === JSON.stringify(got[k])) continue;
+    const label = FIELD_NAMES[k] || k;
     if (k === "messages") {
       const ma = want.messages || [], mb = got.messages || [];
       let i = 0; while (i < ma.length && i < mb.length && JSON.stringify(ma[i]) === JSON.stringify(mb[i])) i++;
-      rows.push(`<div class="blk"><div class="t">messages differ from message ${i} (− tape had · + run asked for)</div>${lineDiff(JSON.stringify(ma[i], null, 2), JSON.stringify(mb[i], null, 2))}</div>`);
+      rows.push(`<div class="blk"><div class="t">${label}: differs from message ${i + 1}</div>${lineDiff(JSON.stringify(ma[i], null, 2), JSON.stringify(mb[i], null, 2))}</div>`);
     } else {
       const text = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
-      rows.push(`<div class="blk"><div class="t">${esc(k)} (− tape had · + run asked for)</div>${lineDiff(text(want[k]), text(got[k]))}</div>`);
+      rows.push(`<div class="blk"><div class="t">${label}</div>${lineDiff(text(want[k]), text(got[k]))}</div>`);
     }
   }
-  return `<div class="blk"><div class="t">why replay stopped here</div><span style="color:var(--dim)">The tape only answers requests it has seen. This request differs from the recorded one:</span></div>${rows.join("") || "<pre>same request, different kind of effect</pre>"}`;
+  return `<div class="blk"><div class="t">What changed</div><span class="q">Replay works only while the agent asks exactly what it asked before. Here it asked something different, shown as <span class="del">&nbsp;recorded&nbsp;</span> versus <span class="add">&nbsp;this replay&nbsp;</span>:</span></div>${rows.join("") || "<pre>Same request, but a different kind of step.</pre>"}`;
 }
 function lineDiff(a, b) {
   const A = String(a ?? "").split("\n"), B = String(b ?? "").split("\n");
@@ -345,34 +524,41 @@ function seek(i) {
 function play() {
   if (state.playing) return stop();
   if (state.at >= (state.detail?.events.length || 0) - 1) state.at = -1;
-  $("#playbtn").textContent = "❚❚";
   state.playing = setInterval(() => {
     if (state.at >= state.detail.events.length - 1) return stop();
     seek(state.at + 1);
-    $("#playbtn").textContent = "❚❚";
-  }, 450);
+  }, 1100);
+  renderRun();
+  seek(state.at + 1);
 }
-function stop() { clearInterval(state.playing); state.playing = null; const b = $("#playbtn"); if (b) b.textContent = "▶"; }
-function toggleEdit() { const d = $("#edit"); d.style.display = d.style.display === "none" ? "block" : "none"; }
+function stop() { clearInterval(state.playing); state.playing = null; if (state.detail) renderRun(); }
+function toggleEdit() { state.editing = !state.editing; renderRun(); if (state.editing) $("#sys")?.focus(); }
 
 // ---- actions -----------------------------------------------------------------------
 async function replay(withPrompt) {
   const id = state.sel, b = $("#b-replay");
-  b.disabled = true;
+  if (b) b.disabled = true;
   try {
     const body = withPrompt ? { system: $("#sys").value } : {};
     const { result: r, elapsed_ms } = await api(`/api/runs/${id}/replay`, body);
     const v = r.verdict;
     const html = v.identical
-      ? `<div class="verdict ok"><div class="head"><span class="big">IDENTICAL</span><span>${esc(v.detail)}</span></div>
-         <div class="facts"><span><b>${v.served_from_tape}</b> effects served from tape</span><span><b>0</b> API calls</span><span>replayed in <b>${elapsed_ms} ms</b></span><span>saved as <a class="mono" style="color:var(--tape);cursor:pointer" onclick="select('${r.id}')">${esc(r.id)}</a></span></div></div>`
-      : `<div class="verdict bad"><div class="head"><span class="big">DIVERGED AT EFFECT ${v.first_difference}</span><span>${esc(v.detail)}</span></div>
-         <div class="facts"><span><b>${v.served_from_tape}</b> effects matched before the fork</span><span>replayed in <b>${elapsed_ms} ms</b></span><span>open <a class="mono" style="color:var(--tape);cursor:pointer" onclick="openDivergence('${r.id}')">${esc(r.id)}</a> to see the difference</span></div></div>`;
+      ? `<div class="verdict ok"><div class="head">${icon("check")}Reproduced exactly</div>
+         <p class="body">All ${plural(v.served_from_tape, "step")} were answered from the recording: <b>0 AI calls, no cost</b>, done in ${elapsed_ms} ms. The agent ended with the same answer.</p>
+         <p class="why"><b>Why it matters:</b> a run you can reproduce is a run you can debug. Step through it as often as you like without paying for, or waiting on, the AI.</p>
+         <div class="foot"><button class="lnk" onclick="select('${r.id}')">Open this replay</button></div></div>`
+      : `<div class="verdict bad"><div class="head">${icon("fork")}Behavior changed ${v.served_from_tape ? `after ${plural(v.served_from_tape, "matching step")}` : "at the very first AI call"}</div>
+         <p class="body">${withPrompt ? "With your new instructions, the agent" : "The agent"} asked the AI something the recording doesn't have, so the replay stopped at that point.</p>
+         <p class="why"><b>Why it matters:</b> this is how you test a prompt change safely. You see exactly where behavior forks, in ${elapsed_ms} ms and for free, before spending money on live runs.</p>
+         <div class="foot"><button class="lnk" onclick="openDivergence('${r.id}')">See exactly what changed</button></div></div>`;
     pushResult(id, html);
+    markDone(withPrompt ? "change" : "replay");
+    state.editing = withPrompt ? false : state.editing;
     await loadRuns();
     renderRun();
+    $("#results")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (e) { toast(e.message); }
-  b.disabled = false;
+  if ($("#b-replay")) $("#b-replay").disabled = false;
 }
 async function openDivergence(id) {
   await select(id);
@@ -381,19 +567,20 @@ async function openDivergence(id) {
 }
 async function chaos() {
   const id = state.sel, b = $("#b-chaos");
-  const seeds = +$("#seeds").value || 24, percent = +$("#pct").value || 40;
-  b.disabled = true; b.textContent = "⚡ Running…";
+  const seeds = +($("#seeds")?.value) || 24, percent = +($("#pct")?.value) || 40;
+  if (b) { b.disabled = true; b.innerHTML = `${icon("bolt")}Testing…`; }
   try {
     const r = await api(`/api/runs/${id}/chaos`, { seeds, percent });
-    const all = r.passed === r.results.length;
-    pushResult(id, `<div class="verdict ${all ? "ok" : "bad"}">
-      <div class="head"><span class="big">${r.passed}/${r.results.length} FAULT PLANS SURVIVED</span>
-      <span>${all ? "every chaos replay ended exactly like the original run" : "some fault plans changed the outcome"}</span></div>
-      <div class="facts"><span><b>${fmt(r.total_faults)}</b> faults injected</span><span>at <b>${percent}%</b> fault rate</span><span>all plans in <b>${r.elapsed_ms} ms</b></span></div>
-      <div class="seeds">${r.results.map((s) => `<div class="seed ${s.identical ? "ok" : "bad"}" title="seed ${s.seed}: ${s.faults} faults, ${s.retries} retries — ${esc(s.detail)}">${s.faults}</div>`).join("")}</div></div>`);
+    const n = r.results.length, all = r.passed === n;
+    pushResult(id, `<div class="verdict ${all ? "ok" : "bad"}"><div class="head">${icon(all ? "check" : "bolt")}${all ? `Passed all ${n} stress tests` : `Passed ${r.passed} of ${n} stress tests`}</div>
+      <p class="body">Rewind replayed the run ${n} times and injected <b>${plural(r.total_faults, "failure")}</b> (AI overloaded, connections dropped). ${all ? "Every time, the agent retried and finished with the same answer." : "In some tests the outcome changed: hover an orange square to see why."}</p>
+      <p class="why"><b>Why it matters:</b> outages happen in production. This shows the agent's retry logic holds up before a real one tests it. Total time: ${r.elapsed_ms} ms.</p>
+      <div class="seeds" aria-label="one square per test; the number is how many failures it injected">${r.results.map((s) => `<div class="seed ${s.identical ? "ok" : "bad"}" title="Test ${s.seed}: ${s.faults} failures injected, ${s.retries} retries. ${s.identical ? "Same outcome." : esc(s.detail)}">${s.faults}</div>`).join("")}</div>
+      <div class="foot">Each square is one test; the number is how many failures it injected.</div></div>`);
+    markDone("stress");
     renderRun();
-  } catch (e) { toast(e.message); }
-  b.disabled = false; b.textContent = "⚡ Chaos sweep";
+    $("#results")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (e) { toast(e.message); renderRun(); }
 }
 
 // ---- live updates ------------------------------------------------------------------

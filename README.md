@@ -1,11 +1,10 @@
-| `anthropic.blood` | `Model.Anthropic`: Claude over the Messages API |
-| `providers.blood` | `Model.OpenAICompat` and `Model.Live`: OpenAI, OpenRouter, Gemini, Groq, Ollama and other OpenAI-compatible APIs |# ◀◀ rewind
+# ◀◀ rewind
 
 **A flight recorder for AI agents.** Rewind records every model call and tool call an agent makes,
 replays any run offline in milliseconds, pinpoints the exact step where a prompt change alters
 behavior, and breaks runs on purpose to prove the agent survives API overloads and network failures.
 
-![The Rewind dashboard: a recorded run, an identical offline replay, and a chaos sweep where 24 of 24 fault plans survived](docs/dashboard.jpg)
+![The Rewind dashboard: a recorded job-scout run with a built-in guide to watching, replaying, stress-testing and changing it](docs/dashboard.jpg)
 
 ## The problem
 
@@ -22,6 +21,8 @@ what changed, and you only find out how the agent handles an outage when there i
 | **◀◀ Replay** | Re-run a recorded run from its tape: the agent code runs for real, but the model and tools are answered from the recording. No API calls, no cost, ~20 ms. |
 | **⑂ Divergence** | Change the prompt (or the code) and replay. The tape only answers requests it has seen, so Rewind shows the exact call where behavior forks, with a line diff of what changed. |
 | **⚡ Chaos** | Replay under seeded fault plans that inject 529 overloads and connection resets, and check the run still ends exactly the same way. 50 plans run in about 0.1 s. |
+
+![Replay and stress-test results: reproduced exactly with zero AI calls, and 24 of 24 stress tests passed](docs/results.jpg)
 
 ![A replay with an edited system prompt diverges at the first model call; the diff shows the changed line](docs/divergence.jpg)
 
@@ -137,6 +138,7 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
 | `effects.blood` | `Model` and `Tools` services; the `Taped`, `Flaky`, `Offline`, `Script` layers; `Chaos` |
 | `agent.blood` | The tool-use loop and the retry policy |
 | `anthropic.blood` | `Model.Anthropic`: Claude over the Messages API |
+| `providers.blood` | `Model.OpenAICompat` and `Model.Live`: OpenAI, OpenRouter, Gemini, Groq, Ollama and other OpenAI-compatible APIs |
 | `jobscout.blood` | The job-scout tools (Greenhouse public API) and prompt |
 | `store.blood` | Runs on disk, summaries, `replay_run` |
 | `dashboard.blood`, `dashboard_html.blood` | The local web dashboard (HTTP API + one-file UI) |
