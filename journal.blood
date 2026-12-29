@@ -1,0 +1,74 @@
+/// The journal: where a run's events go, and (during replay) where recorded effects come from.
+namespace rewind
+
+/// Records the current run and serves a previously recorded run as a tape.
+pub service Journal {
+    /// Appends an event to the run being written; the journal assigns `seq`.
+    fn record(move ev: Event);
+    /// The next recorded effect (`model` or `tool`) on the tape, or `.None` once the tape is
+    /// exhausted or the run has diverged from it.
+    fn next_effect() -> Option<Event>;
+    /// Stops serving the tape: every later effect runs live.
+    fn mark_diverged();
+    /// True once the run has diverged from its tape.
+    fn diverged() -> bool;
+    /// Every event recorded so far.
+    fn snapshot() -> Vec<Event>;
+    /// How many events have been recorded (the `seq` the next one gets).
+    fn count() -> u64;
+}
+
+/// State behind `Journal.Tape`.
+pub struct TapeState {
+    pub tape: Vec<Event>
+    pub cursor: u64 = 0
+    pub out: Vec<Event> = []
+    pub diverged: bool = false
+}
+
+/// Writes the trace to `path` after every event (skipped when `path` is empty) so a dashboard
+/// can follow a run live, and serves `tape` (empty for a fresh recording).
+pub layer Journal.Tape(move tape: Vec<Event>, move path: str): Journal needs { std.sys.Fs } {
+    let st: std.sync.Shared<std.sync.Mutex<TapeState>> = new_tape_state(tape)
+
+    fn record(move ev: Event) {
+        let text = std.sync.Shared.with_mutex(st, { mut s =>
+            ev.seq = s.out.len()
+            s.out.push(ev)
+            if path.is_empty() { "" } else { trace_to_jsonl(s.out) }
+        })
+        if !text.is_empty() { std.sys.write_text(path, text) ?? () }
+    }
+
+    fn next_effect() -> Option<Event> {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            if s.diverged { return .None }
+            while s.cursor < s.tape.len() {
+                let i = s.cursor
+                s.cursor += 1
+                if s.tape[i].is_effect() { return .Some(s.tape[i].clone()) }
+            }
+            .None
+        })
+    }
+
+    fn mark_diverged() {
+        std.sync.Shared.with_mutex(st, { mut s => s.diverged = true })
+    }
+
+    fn diverged() -> bool {
+        std.sync.Shared.with_mutex(st, { s => s.diverged })
+    }
+
+    fn snapshot() -> Vec<Event> {
+        std.sync.Shared.with_mutex(st, { s => s.out.clone() })
+    }
+
+    fn count() -> u64 {
+        std.sync.Shared.with_mutex(st, { s => s.out.len() })
+    }
+}
+
+priv fn new_tape_state(move tape: Vec<Event>) -> std.sync.Shared<std.sync.Mutex<TapeState>> {
+    std.sync.Shared.new_mutex<TapeState>(TapeState { tape })
+}

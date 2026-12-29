@@ -1,0 +1,106 @@
+/// `rewind mcp`: lets an MCP client (Claude Code, Claude Desktop) inspect, replay and
+/// chaos-test recorded runs.
+namespace rewind
+
+@derive(std.Json)
+pub struct RunArgs { pub id: str }
+
+@derive(std.Json)
+pub struct ReplayArgs {
+    pub id: str
+    pub chaos_seed: u64 = 0
+    pub percent: u64 = 40
+    pub system: str = ""
+}
+
+@derive(std.Json)
+pub struct ChaosArgs {
+    pub id: str
+    pub seeds: u64 = 20
+    pub percent: u64 = 40
+}
+
+const ID_SCHEMA: str = r#"{"type":"object","properties":{"id":{"type":"string","description":"Run id, as list_runs shows it"}},"required":["id"]}"#
+
+const REPLAY_SCHEMA: str = r#"{"type":"object","properties":{
+  "id":{"type":"string","description":"Run id"},
+  "chaos_seed":{"type":"integer","description":"0 for a clean replay; any other number seeds a fault plan"},
+  "percent":{"type":"integer","description":"Fault rate for chaos, 0-90"},
+  "system":{"type":"string","description":"Optional replacement system prompt, to see where a prompt change makes the run diverge"}},
+  "required":["id"]}"#
+
+const CHAOS_SCHEMA: str = r#"{"type":"object","properties":{
+  "id":{"type":"string","description":"Run id"},
+  "seeds":{"type":"integer","description":"How many fault plans to try (1-200)"},
+  "percent":{"type":"integer","description":"Fault rate, 0-90"}},
+  "required":["id"]}"#
+
+/// Serves runs over MCP on stdin/stdout until the client hangs up.
+pub fn serve_mcp(dir: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    try {
+        let catalog = mcp.Catalog.new(tools: [
+            mcp.Tool.new("list_runs", "List recorded agent runs, newest first, with their outcome, effect counts and faults.", mcp.Schema.parse(r#"{"type":"object","properties":{}}"#)?),
+            mcp.Tool.new("show_run", "Show one run's timeline: every model call, tool call, injected fault, retry and divergence.", mcp.Schema.parse(ID_SCHEMA)?),
+            mcp.Tool.new("replay_run", "Replay a run offline from its tape (no API calls) and report whether it reproduced exactly or where it diverged. Optionally inject faults or change the system prompt.", mcp.Schema.parse(REPLAY_SCHEMA)?),
+            mcp.Tool.new("chaos_sweep", "Replay a run under many seeded fault plans (overloads, dropped connections) and report how many still end exactly like the original.", mcp.Schema.parse(CHAOS_SCHEMA)?),
+        ])?
+        let session = mcp.Session.new(mcp.Session.Config.new("rewind", VERSION.clone()), move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let out = answer(dir, call)
+                    let _ = session.reply_tool(call.id, move out)
+                }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("rewind mcp: $message"); 1 }
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("rewind mcp: $message"); 1 }
+    }
+}
+
+priv fn answer(dir: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
+    match call.name {
+        "list_runs" => {
+            let lines: Vec<str> = []
+            for r in list_runs(dir) {
+                let tag = if r.replay_of.is_empty() { "" } else { " replay of ${r.replay_of}" }
+                let div = if r.diverged { " DIVERGED" } else { "" }
+                lines.push("${r.id}: ${r.stop}$div, ${r.model_calls} model + ${r.tool_calls} tool calls, ${r.faults} faults$tag | ${clip(r.task, 120)}")
+            }
+            if lines.is_empty() { return mcp.Tool.Result.text("No runs recorded yet.") }
+            mcp.Tool.Result.text(std.text.join(lines, "\n"))
+        }
+        "show_run" => {
+            let args = call.decode<RunArgs>() catch { std.json.Bad { .. } => { return mcp.Tool.Result.error("show_run needs an id") } }
+            let events = load_run(dir, args.id) catch { RunError { message } => { return mcp.Tool.Result.error(message.clone()) } }
+            let lines: Vec<str> = []
+            for e in events { lines.push(event_line(e)) }
+            let s = summarize(args.id, events)
+            if !s.final_text.is_empty() { lines.push("\nfinal answer: ${s.final_text}") }
+            mcp.Tool.Result.text(std.text.join(lines, "\n"))
+        }
+        "replay_run" => {
+            let args = call.decode<ReplayArgs>() catch { std.json.Bad { .. } => { return mcp.Tool.Result.error("replay_run needs an id") } }
+            let opts = ReplayOptions { chaos_seed: args.chaos_seed, percent: std.num.min(args.percent, 90), system: args.system.clone() }
+            let r = replay_run(dir, args.id, opts) catch { RunError { message } => { return mcp.Tool.Result.error(message.clone()) } }
+            let v = r.verdict
+            let head = if v.identical { "IDENTICAL" } else { "DIVERGED at effect ${v.first_difference}" }
+            mcp.Tool.Result.text("$head: ${v.detail}\nsaved as ${r.id}; ${v.served_from_tape} effects from tape, ${v.live_calls} live, ${v.faults} faults injected, ${v.retries} retries")
+        }
+        "chaos_sweep" => {
+            let args = call.decode<ChaosArgs>() catch { std.json.Bad { .. } => { return mcp.Tool.Result.error("chaos_sweep needs an id") } }
+            let rep = chaos_sweep(dir, args.id, std.num.clamp(args.seeds, 1, 200), std.num.min(args.percent, 90)) catch {
+                RunError { message } => { return mcp.Tool.Result.error(message.clone()) }
+            }
+            let failed: Vec<str> = []
+            for s in rep.results { if !s.identical { failed.push("seed ${s.seed}: ${s.detail}") } }
+            let tail = if failed.is_empty() { "" } else { "\nfailed plans:\n${std.text.join(failed, "\n")}" }
+            mcp.Tool.Result.text("${rep.passed}/${rep.results.len()} fault plans reproduced the run exactly; ${rep.total_faults} faults injected in ${rep.elapsed_ms} ms$tail")
+        }
+        _ => mcp.Tool.Result.error("unknown tool ${call.name}")
+    }
+}

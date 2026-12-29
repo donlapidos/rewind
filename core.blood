@@ -1,0 +1,197 @@
+/// Rewind's trace format: every side effect an agent run performs becomes one `Event`.
+namespace rewind
+
+/// One entry in a run's trace.
+///
+/// `kind` is one of:
+/// - `run_start` / `run_end`: markers carrying the task and the outcome
+/// - `model`: one call to the language model (request + response)
+/// - `tool`: one tool call (input + output)
+/// - `fault`: a failure injected by chaos testing
+/// - `retry`: the runtime absorbed a failure and is trying again
+/// - `diverged`: during replay, the agent asked for something the tape did not have
+@derive(std.Json, std.Eq, std.Show)
+pub struct Event {
+    pub seq: u64 = 0
+    pub kind: str
+    pub name: str = ""
+    pub fingerprint: str = ""
+    pub request: std.json.Value = std.json.Value.Null
+    pub response: std.json.Value = std.json.Value.Null
+    pub error: str = ""
+    pub ms: u64 = 0
+    pub source: str = ""
+}
+
+/// True for the events replay serves from the tape (the agent's real effects).
+pub fn Event.is_effect(e: Event) -> bool {
+    e.kind == "model" || e.kind == "tool"
+}
+
+/// A stable identity for a request: two requests with the same JSON text match.
+pub fn fingerprint(v: std.json.Value) -> str {
+    let text = v.encode()
+    let h = std.hash.xxh64(std.bytes.of_str(text), 0)
+    let out = ""
+    for i in 0..16u64 {
+        let shift: u64 = (15 - i) * 4
+        let nib = (h >> shift) & 15
+        let c: u8 = std.enc.hex_digit_lower(nib)
+        out.push(std.text.from_utf8([c]) ?? "?")
+    }
+    out
+}
+
+// ---- small JSON helpers -------------------------------------------------------
+
+/// A JSON string value.
+pub fn jstr(s: str) -> std.json.Value { std.json.Value.Str(s.clone()) }
+
+/// A JSON number value.
+pub fn jnum(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+/// A JSON boolean value.
+pub fn jbool(b: bool) -> std.json.Value { std.json.Value.Bool(b) }
+
+/// A JSON array from a list of values.
+pub fn jlist(move items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for x in move items { b.push(x) }
+    std.json.Value.List(b)
+}
+
+/// Reads a string field, or `""` when it is missing or not a string.
+pub fn field_str(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(f) {
+        if f.as_str() is .Some(s) { return s }
+    }
+    ""
+}
+
+/// Reads an unsigned number field, or `0`.
+pub fn field_u64(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(f) {
+        if f.as_u64() is .Some(n) { return n }
+    }
+    0
+}
+
+/// Copies a field out of an object, or `Null` when it is missing.
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(f) { return f.to_owned() }
+    std.json.Value.Null
+}
+
+/// The items of a JSON array (empty for anything else).
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { out.push(x.to_owned()) }
+    }
+    out
+}
+
+// ---- traces on disk: one JSON object per line ----------------------------------
+
+/// Encodes a trace as JSON Lines.
+pub fn trace_to_jsonl(events: Vec<Event>) -> str {
+    let out = ""
+    for e in events {
+        out.push(std.json.encode(e))
+        out.push("\n")
+    }
+    out
+}
+
+/// Parses JSON Lines back into events, skipping blank lines.
+pub fn trace_from_jsonl(text: str) -> Vec<Event> fails { std.json.Bad } {
+    let out: Vec<Event> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.is_empty() { out.push(std.json.decode<Event>(t)?) }
+    }
+    out
+}
+
+// ---- comparing two runs ----------------------------------------------------------
+
+/// How a run compares with another (usually a replay with its original).
+@derive(std.Json, std.Eq, std.Show)
+pub struct Verdict {
+    pub identical: bool
+    /// Number of effects (model + tool calls) in each run.
+    pub effects_a: u64 = 0
+    pub effects_b: u64 = 0
+    /// Index (among effects) of the first difference; equal to the shorter count when one run
+    /// is a prefix of the other.
+    pub first_difference: u64 = 0
+    pub detail: str = ""
+    pub served_from_tape: u64 = 0
+    pub live_calls: u64 = 0
+    pub faults: u64 = 0
+    pub retries: u64 = 0
+}
+
+/// Compares the effects and final answers of two runs.
+pub fn compare_runs(a: Vec<Event>, b: Vec<Event>) -> Verdict {
+    let ea: Vec<Event> = []
+    let eb: Vec<Event> = []
+    for e in a { if e.is_effect() { ea.push(e.clone()) } }
+    let v = Verdict { identical: true }
+    let diverged_at = std.u64.MAX
+    let diverged_why = ""
+    for e in b {
+        if e.is_effect() {
+            eb.push(e.clone())
+            if e.source == "tape" { v.served_from_tape += 1 } else { v.live_calls += 1 }
+        }
+        if e.kind == "fault" { v.faults += 1 }
+        if e.kind == "retry" { v.retries += 1 }
+        if e.kind == "diverged" && diverged_at == std.u64.MAX {
+            diverged_at = eb.len()
+            diverged_why = e.error.clone()
+        }
+    }
+    if diverged_at != std.u64.MAX {
+        v.identical = false
+        v.effects_a = ea.len()
+        v.effects_b = eb.len()
+        v.first_difference = diverged_at
+        v.detail = "the run asked for something the tape does not have: $diverged_why"
+        return v
+    }
+    v.effects_a = ea.len()
+    v.effects_b = eb.len()
+    let n = std.num.min(ea.len(), eb.len())
+    for i in 0..n {
+        if ea[i].kind != eb[i].kind || ea[i].fingerprint != eb[i].fingerprint {
+            v.identical = false
+            v.first_difference = i
+            v.detail = "effect $i differs: ${ea[i].kind} ${ea[i].name} vs ${eb[i].kind} ${eb[i].name}"
+            return v
+        }
+    }
+    v.first_difference = n
+    if ea.len() != eb.len() {
+        v.identical = false
+        v.detail = "one run has ${ea.len()} effects, the other ${eb.len()}"
+        return v
+    }
+    let fa = final_text(a)
+    let fb = final_text(b)
+    if fa != fb {
+        v.identical = false
+        v.detail = "same effects, different final answer"
+        return v
+    }
+    v.detail = "identical: ${ea.len()} effects match and the final answer is the same"
+    v
+}
+
+/// The final answer recorded in a run's `run_end` event.
+pub fn final_text(events: Vec<Event>) -> str {
+    for e in events {
+        if e.kind == "run_end" { return field_str(e.response, "final_text") }
+    }
+    ""
+}

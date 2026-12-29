@@ -1,0 +1,317 @@
+/// `rewind`: record, replay and stress-test agent runs.
+namespace rewind
+
+pub const VERSION: str = "0.1.0"
+
+pub const HELP: str = """
+    rewind — record, replay and stress-test AI agent runs
+
+    usage:
+      rewind scout --boards anthropic,figma [--focus TEXT] [--top N] [--resume FILE]
+                   [--model ID] [--chaos SEED] [--percent N]
+                                   run the job-scout agent live and record it
+      rewind demo                  record a scripted demo run (no API key needed)
+      rewind boards a,b[,c] [--keyword K]
+                                   check Greenhouse board names (no API key needed)
+      rewind list                  list recorded runs
+      rewind show RUN              print a run's timeline
+      rewind replay RUN [--chaos SEED] [--percent N] [--system TEXT | --system-file FILE]
+                                   replay a run offline from its tape and compare
+      rewind chaos RUN [--seeds N] [--percent N]
+                                   replay a run under N different fault plans
+      rewind serve [--port N]      open the dashboard (default http://localhost:7777)
+      rewind mcp                   serve runs to MCP clients over stdio
+
+    Live runs read ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN). Runs live in ./runs
+    (set REWIND_RUNS to move them).
+    """
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let args = std.os.args()
+        let cmd = args.get_cloned(0) ?? "help"
+        match cmd {
+            "scout" => cmd_scout(args)
+            "demo" => cmd_demo()
+            "boards" => cmd_boards(args)
+            "list" => cmd_list()
+            "show" => cmd_show(args)
+            "replay" => cmd_replay(args)
+            "chaos" => cmd_chaos(args)
+            "serve" => cmd_serve(args)
+            "mcp" => cmd_mcp()
+            "version" | "--version" => { say("rewind $VERSION\n"); 0 }
+            _ => { say(HELP); say("\n"); if cmd == "help" || cmd == "--help" || cmd == "-h" { 0 } else { 2 } }
+        }
+    }
+}
+
+// ---- commands ----------------------------------------------------------------------
+
+priv fn cmd_scout(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let cred = credential() catch {
+        RunError { message } => { say("$message\n"); return 2 }
+    }
+    let boards_arg = flag(args, "--boards") ?? ""
+    if boards_arg.is_empty() { say("scout needs --boards, e.g. --boards anthropic,figma\n"); return 2 }
+    let boards: Vec<str> = []
+    for b in boards_arg.split(",") {
+        let t = b.trim()
+        if !t.is_empty() { boards.push(t) }
+    }
+    let top = std.num.parse_u64(flag(args, "--top") ?? "5") ?? 5
+    let resume = flag(args, "--resume") ?? "resume.md"
+    if !(std.sys.Fs.exists(resume) ?? false) { say("no resume at $resume (pass --resume FILE)\n"); return 2 }
+    let spec = AgentSpec {
+        model: flag(args, "--model") ?? "claude-opus-5-5",
+        system: SCOUT_SYSTEM,
+        task: scout_task(boards, flag(args, "--focus") ?? "", top),
+        tools: std.json.Value.parse(SCOUT_TOOLS) ?? std.json.Value.Null,
+    }
+    let dir = runs_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let id = new_run_id()
+    let report = std.path.join(dir, "$id-report.md")
+    let seed = std.num.parse_u64(flag(args, "--chaos") ?? "0") ?? 0
+    let percent = if seed == 0 { 0 } else { std.num.parse_u64(flag(args, "--percent") ?? "30") ?? 30 }
+    say("recording run $id (${spec.model})\n\n")
+    let outcome = provide {
+        Journal.Tape([], run_path(dir, id)), Journal.Echo, Chaos.Seeded(seed, percent),
+        Model.Anthropic(cred), Model.Taped, Model.Flaky,
+        Tools.Scout(resume, report.clone()), Tools.Taped, Tools.Flaky,
+    } {
+        run_agent(spec)
+    }
+    say("\n")
+    print_outcome(outcome)
+    say("\nsaved runs/$id.jsonl")
+    if std.sys.Fs.exists(report) ?? false { say(" and $report") }
+    say("\nreplay it offline:  rewind replay $id\n")
+    if outcome.stop == "error" { 1 } else { 0 }
+}
+
+priv fn cmd_demo() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let dir = runs_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let id = "${new_run_id()}-demo"
+    let spec = AgentSpec {
+        model: "scripted-demo",
+        system: SCOUT_SYSTEM,
+        task: scout_task(["acme"], "platform engineering", 2),
+        tools: std.json.Value.parse(SCOUT_TOOLS) ?? std.json.Value.Null,
+    }
+    say("recording scripted demo run $id (no network; the model and tools are canned)\n\n")
+    let outcome = provide {
+        Journal.Tape([], run_path(dir, id)), Journal.Echo, Chaos.Seeded(7, 35),
+        Model.Script(demo_script()), Model.Taped, Model.Flaky,
+        Tools.Demo, Tools.Taped, Tools.Flaky,
+    } {
+        run_agent(spec)
+    }
+    say("\n")
+    print_outcome(outcome)
+    say("\nreplay it:  rewind replay $id\n")
+    0
+}
+
+priv fn cmd_list() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let runs = list_runs(runs_dir())
+    if runs.is_empty() { say("no runs yet: try `rewind demo` or `rewind scout`\n"); return 0 }
+    for r in runs {
+        let tag = if !r.replay_of.is_empty() { "replay of ${r.replay_of}" } else { r.model.clone() }
+        let flags = if r.diverged { "  DIVERGED" } else { "" }
+        say("${pad(r.id, 24)} ${pad(r.stop, 10)} ${r.model_calls} model, ${r.tool_calls} tool, ${r.faults} faults  ($tag)$flags\n")
+    }
+    0
+}
+
+priv fn cmd_show(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let id = args.get_cloned(1) ?? ""
+    let events = load_run(runs_dir(), id) catch {
+        RunError { message } => { say("$message\n"); return 2 }
+    }
+    for e in events { say("${event_line(e)}\n") }
+    0
+}
+
+priv fn cmd_replay(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let id = args.get_cloned(1) ?? ""
+    let system = flag(args, "--system") ?? ""
+    if flag(args, "--system-file") is .Some(f) {
+        system = std.sys.Fs.read_text(f) catch {
+            std.sys.IoError { .. } => { say("cannot read $f\n"); return 2 }
+            std.Malformed { .. } => { say("$f is not UTF-8 text\n"); return 2 }
+        }
+    }
+    let opts = ReplayOptions {
+        chaos_seed: std.num.parse_u64(flag(args, "--chaos") ?? "0") ?? 0,
+        percent: std.num.parse_u64(flag(args, "--percent") ?? "40") ?? 40,
+        system,
+    }
+    let r = replay_run(runs_dir(), id, opts) catch {
+        RunError { message } => { say("$message\n"); return 2 }
+    }
+    print_replay(r)
+    if r.verdict.identical { 0 } else { 1 }
+}
+
+priv fn cmd_chaos(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let id = args.get_cloned(1) ?? ""
+    let seeds = std.num.parse_u64(flag(args, "--seeds") ?? "20") ?? 20
+    let percent = std.num.parse_u64(flag(args, "--percent") ?? "40") ?? 40
+    let passed: u64 = 0
+    let faults: u64 = 0
+    for seed in 1..=seeds {
+        let r = replay_run(runs_dir(), id, ReplayOptions { chaos_seed: seed, percent, save: false }) catch {
+            RunError { message } => { say("$message\n"); return 2 }
+        }
+        faults += r.verdict.faults
+        let mark = if r.verdict.identical { "ok  " } else { "FAIL" }
+        if r.verdict.identical { passed += 1 }
+        say("$mark seed $seed: ${r.verdict.faults} faults injected, ${r.verdict.retries} retries -> ${r.verdict.detail}\n")
+    }
+    say("\n$passed/$seeds fault plans reproduced the original run exactly ($faults faults injected in total)\n")
+    if passed == seeds { 0 } else { 1 }
+}
+
+priv fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let port = std.num.parse_u64(flag(args, "--port") ?? "7777") ?? 7777
+    let dir = runs_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    say("rewind dashboard on http://localhost:$port  (runs from $dir; Ctrl-C to stop)\n")
+    provide { Dashboard.App(dir) } {
+        http.serve_with(port.to_u16(), http.ServeOptions {}, { _ => .Continue }) catch {
+            std.sys.IoError { kind, .. } => { say("could not serve on port $port: ${std.text.show(kind)}\n"); return 1 }
+            conflict => { say("internal error: $conflict\n"); return 1 }
+        }
+    }
+    0
+}
+
+priv fn cmd_mcp() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    serve_mcp(runs_dir())
+}
+
+// ---- output ------------------------------------------------------------------------
+
+/// Prints each event as it is recorded, so a live run can be watched.
+pub layer Journal.Echo: Journal needs { Journal, std.sys.Stdio } {
+    fn record(move ev: Event) {
+        ev.seq = Journal.count()
+        let line = event_line(ev)
+        Journal.record(ev)
+        std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? ()
+    }
+    ..
+}
+
+/// One line of a run's timeline.
+pub fn event_line(e: Event) -> str {
+    let n = if e.seq < 10 { "0${e.seq}" } else { "${e.seq}" }
+    let src = if e.source.is_empty() { "" } else { "[${e.source}] " }
+    let time = if e.ms > 0 { " (${e.ms} ms)" } else { "" }
+    match e.kind {
+        "run_start" => "#$n start   ${field_str(e.request, "model")}: ${clip(field_str(e.request, "task"), 100)}"
+        "replay_of" => "#$n replay  of ${e.name}"
+        "model" => "#$n model   $src${model_gist(e.response)}$time"
+        "tool" => {
+            let what = if e.error.is_empty() { clip(first_line(field_str(e.response, "output")), 90) } else { "ERROR ${e.error}" }
+            "#$n tool    $src${e.name} ${clip(e.request.encode(), 60)} -> $what$time"
+        }
+        "fault" => "#$n fault   ${e.name}: ${e.error}"
+        "retry" => "#$n retry   ${e.name} in ${e.ms} ms (${e.error})"
+        "diverged" => "#$n DIVERGED ${e.name}: ${e.error}"
+        "run_end" => "#$n end     ${field_str(e.response, "stop")}"
+        _ => "#$n ${e.kind}"
+    }
+}
+
+/// "says: ... | calls list_jobs, get_job" for a model response.
+pub fn model_gist(resp: std.json.Value) -> str {
+    let calls: Vec<str> = []
+    for b in items(field(resp, "content")) {
+        if field_str(b, "type") == "tool_use" { calls.push(field_str(b, "name")) }
+    }
+    let text = first_line(text_of(field(resp, "content")))
+    let parts: Vec<str> = []
+    if !text.is_empty() { parts.push("\"${clip(text, 70)}\"") }
+    if !calls.is_empty() { parts.push("calls ${std.text.join(calls, ", ")}") }
+    if parts.is_empty() { parts.push(field_str(resp, "stop_reason")) }
+    std.text.join(parts, " | ")
+}
+
+priv fn first_line(s: str) -> str {
+    for line in s.lines() {
+        let t = line.trim()
+        if !t.is_empty() { return t }
+    }
+    ""
+}
+
+priv fn print_outcome(o: Outcome) needs { std.sys.Stdio } {
+    say("stop: ${o.stop}   turns: ${o.turns}   tool calls: ${o.tool_calls}   retries: ${o.retries}   tokens: ${o.input_tokens} in / ${o.output_tokens} out\n")
+    if !o.error.is_empty() { say("error: ${o.error}\n") }
+    if !o.final_text.is_empty() { say("\n${o.final_text}\n") }
+}
+
+priv fn print_replay(r: ReplayResult) needs { std.sys.Stdio } {
+    let v = r.verdict
+    say("replayed ${r.original} as ${r.id}\n")
+    say("  served from tape: ${v.served_from_tape}   live calls: ${v.live_calls}   faults injected: ${v.faults}   retries: ${v.retries}\n")
+    if v.identical {
+        say("  IDENTICAL: ${v.detail}\n")
+    } else {
+        say("  DIVERGED at effect ${v.first_difference}: ${v.detail}\n")
+        say("  inspect it with: rewind show ${r.id}\n")
+    }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s)) ?? ()
+}
+
+priv fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    while out.len() < n { out.push(" ") }
+    out
+}
+
+/// The value after `name` in `args`.
+pub fn flag(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// The API credential from the environment.
+pub fn credential() -> Credential needs { std.sys.Env } fails { RunError } {
+    if std.sys.Env.var_non_empty("ANTHROPIC_API_KEY") is .Some(k) { return Credential { secret: k } }
+    if std.sys.Env.var_non_empty("ANTHROPIC_AUTH_TOKEN") is .Some(t) { return Credential { secret: t, bearer: true } }
+    fail RunError { message: "live runs need ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN). `rewind demo` works without one." }
+}
+
+priv fn cmd_boards(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
+    let list = args.get_cloned(1) ?? ""
+    if list.is_empty() { say("usage: rewind boards anthropic,figma [--keyword engineer]\n"); return 2 }
+    let keyword = flag(args, "--keyword") ?? ""
+    let failures: u64 = 0
+    provide { Tools.Scout("", "") } {
+        for b in list.split(",") {
+            let board = b.trim()
+            if board.is_empty() { continue }
+            let o = std.json.object()
+            o.push("board", jstr(board))
+            o.push("keyword", jstr(keyword))
+            let out = Tools.call("list_jobs", o.finish()) catch {
+                ToolError { message, .. } => {
+                    failures += 1
+                    say("$board: $message\n")
+                    continue
+                }
+            }
+            say("$board: ${first_line(out)}\n")
+        }
+    }
+    if failures == 0 { 0 } else { 1 }
+}

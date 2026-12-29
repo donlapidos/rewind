@@ -1,0 +1,120 @@
+/// The dashboard: a local web app over the runs folder.
+namespace rewind
+
+/// A run and its events.
+@derive(std.Json)
+pub struct RunDetail {
+    pub summary: RunSummary
+    pub events: Vec<Event>
+}
+
+/// The body of a replay request.
+@derive(std.Json)
+pub struct ReplayBody {
+    pub chaos_seed: u64 = 0
+    pub percent: u64 = 40
+    pub system: str = ""
+}
+
+/// The body of a chaos sweep request.
+@derive(std.Json, Copy)
+pub struct ChaosBody {
+    pub seeds: u64 = 20
+    pub percent: u64 = 40
+}
+
+/// One fault plan in a chaos sweep.
+@derive(std.Json, std.Show)
+pub struct SeedResult {
+    pub seed: u64
+    pub identical: bool
+    pub faults: u64
+    pub retries: u64
+    pub detail: str
+}
+
+/// The result of a chaos sweep.
+@derive(std.Json, std.Show)
+pub struct ChaosReport {
+    pub run: str
+    pub results: Vec<SeedResult>
+    pub passed: u64 = 0
+    pub total_faults: u64 = 0
+    pub elapsed_ms: u64 = 0
+}
+
+/// A replay result with how long it took.
+@derive(std.Json)
+pub struct TimedReplay {
+    pub result: ReplayResult
+    pub elapsed_ms: u64
+}
+
+/// Replays a run under `seeds` fault plans without saving them.
+pub fn chaos_sweep(dir: str, id: str, seeds: u64, percent: u64) -> ChaosReport needs { std.sys.Fs, std.sys.Clock } fails { RunError } {
+    let t0 = std.perf.now_ns()
+    let report = ChaosReport { run: id.clone(), results: [] }
+    for seed in 1..=seeds {
+        let r = replay_run(dir, id, ReplayOptions { chaos_seed: seed, percent, save: false })?
+        report.total_faults += r.verdict.faults
+        if r.verdict.identical { report.passed += 1 }
+        report.results.push(SeedResult { seed, identical: r.verdict.identical, faults: r.verdict.faults, retries: r.verdict.retries, detail: r.verdict.detail.clone() })
+    }
+    report.elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+    report
+}
+
+/// Route ids.
+const R_INDEX: u32 = 0
+const R_RUNS: u32 = 1
+const R_RUN: u32 = 2
+const R_REPLAY: u32 = 3
+const R_CHAOS: u32 = 4
+
+/// The dashboard's HTTP app.
+pub layer Dashboard.App(move dir: str): http.App needs { std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", R_INDEX)?
+        b.add(.Get, "/api/runs", R_RUNS)?
+        b.add(.Get, "/api/runs/{id}", R_RUN)?
+        b.add(.Post, "/api/runs/{id}/replay", R_REPLAY)?
+        b.add(.Post, "/api/runs/{id}/chaos", R_CHAOS)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let id = req.param(0) ?? ""
+        match req.route_id {
+            0 => http.Response.text(200, DASHBOARD_HTML.clone()).with_content_type("text/html; charset=utf-8")
+            1 => http.Response.json(200, list_runs(dir))
+            2 => {
+                let events = load_run(dir, id) catch { RunError { message } => { return error_json(404, message) } }
+                http.Response.json(200, RunDetail { summary: summarize(id, events), events })
+            }
+            3 => {
+                let body = std.json.decode_bytes<ReplayBody>(req.body_bytes()) ?? ReplayBody {}
+                let t0 = std.perf.now_ns()
+                let r = replay_run(dir, id, ReplayOptions { chaos_seed: body.chaos_seed, percent: body.percent, system: body.system.clone() }) catch {
+                    RunError { message } => { return error_json(400, message) }
+                }
+                http.Response.json(200, TimedReplay { result: r, elapsed_ms: (std.perf.now_ns() - t0) / 1_000_000 })
+            }
+            4 => {
+                let body = std.json.decode_bytes<ChaosBody>(req.body_bytes()) ?? ChaosBody {}
+                let seeds = std.num.clamp(body.seeds, 1, 200)
+                let report = chaos_sweep(dir, id, seeds, std.num.clamp(body.percent, 0, 90)) catch {
+                    RunError { message } => { return error_json(400, message) }
+                }
+                http.Response.json(200, report)
+            }
+            _ => error_json(404, "not found")
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ErrorBody { error: str }
+
+priv fn error_json(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ErrorBody { error: message.clone() })
+}

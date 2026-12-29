@@ -1,0 +1,154 @@
+/// The demo workflow: a job scout that reads public job boards and matches roles to a resume.
+namespace rewind
+
+/// Tool definitions sent to the model.
+pub const SCOUT_TOOLS: str = r#"[
+  {"name": "list_jobs",
+   "description": "List open roles on a company's public Greenhouse job board. Returns one line per role: id | title | location. Use a keyword to narrow long boards.",
+   "input_schema": {"type": "object", "properties": {
+     "board": {"type": "string", "description": "Greenhouse board token, usually the company name in lowercase, e.g. anthropic"},
+     "keyword": {"type": "string", "description": "Optional case-insensitive filter on the job title"}},
+     "required": ["board"]}},
+  {"name": "get_job",
+   "description": "Read the full description of one role.",
+   "input_schema": {"type": "object", "properties": {
+     "board": {"type": "string"},
+     "job_id": {"type": "integer"}},
+     "required": ["board", "job_id"]}},
+  {"name": "read_resume",
+   "description": "Read the candidate's resume (Markdown).",
+   "input_schema": {"type": "object", "properties": {}}},
+  {"name": "save_report",
+   "description": "Save the final shortlist report as Markdown. Call this once, at the end.",
+   "input_schema": {"type": "object", "properties": {
+     "markdown": {"type": "string"}},
+     "required": ["markdown"]}}
+]"#
+
+/// The system prompt for the job scout.
+pub const SCOUT_SYSTEM: str = """
+    You are a job scout. You find open roles that fit a candidate and explain why, honestly.
+    Read the resume first. Then look through the job boards you are given, open the roles that look
+    most promising, and pick the strongest matches. Score each match from 1 to 10 against the
+    resume, cite the specific requirements it meets and the gaps, and draft a two-sentence note the
+    candidate could send to the hiring team. Do not invent facts about the candidate.
+    Save the shortlist as a Markdown report with save_report, then reply with a short summary.
+    """
+
+/// The task for one scouting run.
+pub fn scout_task(boards: Vec<str>, focus: str, top: u64) -> str {
+    let list = std.text.join(boards, ", ")
+    let f = if focus.is_empty() { "any role that fits the resume" } else { focus }
+    "Find the $top best-matching open roles for me on these Greenhouse boards: $list. Focus: $f."
+}
+
+/// The scout's real tools. `resume_path` is read by `read_resume`; `report_path` is written by
+/// `save_report`.
+pub layer Tools.Scout(move resume_path: str, move report_path: str): Tools needs { http.Client, std.sys.Fs } {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        match name {
+            "list_jobs" => list_jobs(field_str(input, "board"), field_str(input, "keyword"))?
+            "get_job" => get_job(field_str(input, "board"), field_u64(input, "job_id"))?
+            "read_resume" => {
+                std.sys.Fs.read_text(resume_path) catch {
+                    _ => { fail ToolError { message: "could not read the resume at $resume_path" } }
+                }
+            }
+            "save_report" => {
+                std.sys.write_text(report_path, field_str(input, "markdown")) catch {
+                    _ => { fail ToolError { message: "could not write $report_path" } }
+                }
+                "saved to $report_path"
+            }
+            _ => { fail ToolError { message: "unknown tool $name" } }
+        }
+    }
+}
+
+priv fn list_jobs(board: str, keyword: str) -> str needs { http.Client } fails { ToolError } {
+    check_board(board)?
+    let v = fetch_json("https://boards-api.greenhouse.io/v1/boards/$board/jobs")?
+    let want = std.text.ascii_lower_str(keyword)
+    let lines: Vec<str> = []
+    let total: u64 = 0
+    for job in items(field(v, "jobs")) {
+        let title = field_str(job, "title")
+        if want.is_empty() || std.text.ascii_lower_str(title).contains(want) {
+            total += 1
+            if lines.len() < 60 {
+                let loc = field_str(field(job, "location"), "name")
+                lines.push("${field_u64(job, "id")} | $title | $loc")
+            }
+        }
+    }
+    if lines.is_empty() { return "no open roles on '$board' match '$keyword'" }
+    let head = "$total roles on $board"
+    let more = if total > lines.len() { " (showing ${lines.len()}; narrow with a keyword)" } else { "" }
+    "$head$more\n${std.text.join(lines, "\n")}"
+}
+
+priv fn get_job(board: str, job_id: u64) -> str needs { http.Client } fails { ToolError } {
+    check_board(board)?
+    let v = fetch_json("https://boards-api.greenhouse.io/v1/boards/$board/jobs/$job_id")?
+    let title = field_str(v, "title")
+    let loc = field_str(field(v, "location"), "name")
+    let body = clip(html_to_text(field_str(v, "content")), 7000)
+    "$title ($loc)\n${field_str(v, "absolute_url")}\n\n$body"
+}
+
+priv fn fetch_json(url: str) -> std.json.Value needs { http.Client } fails { ToolError } {
+    let req = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 30_000 })
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { kind, .. } => { fail ToolError { transient: true, message: "network error: ${std.text.show(kind)}" } }
+        http.ClientError.Response { status, .. } => { fail ToolError { transient: status >= 500, message: "HTTP $status" } }
+    }
+    if resp.status == 404 { fail ToolError { message: "not found (check the board name and job id)" } }
+    if resp.status >= 500 { fail ToolError { transient: true, message: "the job board returned ${resp.status}" } }
+    if resp.status >= 300 { fail ToolError { message: "the job board returned ${resp.status}" } }
+    let text = resp.text() catch { _ => { fail ToolError { message: "the response was not text" } } }
+    std.json.Value.parse(text) catch { _ => { fail ToolError { message: "the response was not JSON" } } }
+}
+
+/// Board tokens are short lowercase names; anything else never reaches a URL.
+priv fn check_board(board: str) fails { ToolError } {
+    if board.is_empty() || board.len() > 64 { fail ToolError { message: "board must be 1 to 64 characters" } }
+    for i in 0..board.len() {
+        let c = board.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { fail ToolError { message: "board may contain only lowercase letters, digits, - and _" } }
+    }
+}
+
+/// Greenhouse sends descriptions as escaped HTML: unescape, drop tags, tidy whitespace.
+pub fn html_to_text(s: str) -> str {
+    let html = unescape(s)
+    let out = std.bytes.Bytes.new()
+    let in_tag = false
+    let last_space = true
+    for i in 0..html.len() {
+        let c = html.byte(i)
+        if in_tag {
+            if c == '>' { in_tag = false }
+            continue
+        }
+        if c == '<' {
+            in_tag = true
+            if !last_space { out.push_byte(' ') }
+            last_space = true
+            continue
+        }
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if space {
+            if !last_space { out.push_byte(' ') }
+            last_space = true
+        } else {
+            out.push_byte(c)
+            last_space = false
+        }
+    }
+    unescape(out.to_str() ?? "").trim()
+}
+
+priv fn unescape(s: str) -> str {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+}

@@ -1,0 +1,236 @@
+/// The two effects an agent has, the model and its tools, and the layers that record, replay
+/// and break them on purpose.
+namespace rewind
+
+// ---- the model -------------------------------------------------------------------
+
+/// A failed model call. `kind` is `overloaded`, `rate_limited`, `server`, `network`,
+/// `bad_request`, `auth` or `offline`.
+@derive(std.Show)
+pub struct ModelError {
+    pub status: u16 = 0
+    pub kind: str
+    pub message: str = ""
+}
+
+/// True when trying the same request again can succeed.
+pub fn ModelError.retryable(e: ModelError) -> bool {
+    e.kind == "overloaded" || e.kind == "rate_limited" || e.kind == "server" || e.kind == "network"
+}
+
+/// A language model that takes a Messages API request and returns a Messages API response.
+pub service Model {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError };
+}
+
+/// Replay without a network: any request the tape cannot answer fails.
+pub layer Model.Offline: Model {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        fail ModelError { kind: "offline", message: "replay is offline and the tape has no answer for this request" }
+    }
+}
+
+/// A scripted model for tests: answers with `replies` in order.
+pub layer Model.Script(move replies: Vec<std.json.Value>): Model {
+    let next: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
+
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        let i = std.sync.Shared.with_mutex(next, { mut n =>
+            let at = n
+            n += 1
+            at
+        })
+        if replies.get_view(i) is .Some(r) { return r.to_owned() }
+        fail ModelError { kind: "bad_request", message: "script ran out of replies" }
+    }
+}
+
+/// Serves model calls from the tape while the run matches it, and records every call.
+pub layer Model.Taped: Model needs { Model, Journal, std.sys.Clock } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        let fp = fingerprint(req)
+        let name = field_str(req, "model")
+        if Journal.next_effect() is .Some(ev) {
+            if ev.kind == "model" && ev.fingerprint == fp {
+                let resp = ev.response.clone()
+                Journal.record(Event { kind: "model", name, fingerprint: fp, request: req.clone(), response: ev.response, ms: ev.ms, source: "tape" })
+                return resp
+            }
+            Journal.record(Event {
+                kind: "diverged", name: "model", fingerprint: fp.clone(), request: req.clone(),
+                response: tape_summary(ev), error: "the tape expected ${ev.kind} ${ev.name} (${ev.fingerprint}) here",
+            })
+            Journal.mark_diverged()
+        }
+        let t0 = std.sys.Clock.now()
+        let resp = Model.complete(req)?
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        Journal.record(Event { kind: "model", name, fingerprint: fp, request: req.clone(), response: resp.clone(), ms, source: "live" })
+        resp
+    }
+}
+
+/// Chaos testing: fails model calls the way the real API does under load.
+pub layer Model.Flaky: Model needs { Model, Chaos, Journal } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        if Chaos.strike("model") {
+            Journal.record(Event { kind: "fault", name: "model", error: "529 overloaded (injected)", source: "injected" })
+            fail ModelError { status: 529, kind: "overloaded", message: "injected by chaos" }
+        }
+        Model.complete(req)?
+    }
+}
+
+// ---- tools -----------------------------------------------------------------------
+
+/// A failed tool call. `transient` failures are retried; others go back to the model.
+@derive(std.Show)
+pub struct ToolError {
+    pub transient: bool = false
+    pub message: str
+}
+
+/// The agent's tools.
+pub service Tools {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError };
+}
+
+/// Replay without side effects: a tool call the tape cannot answer fails.
+pub layer Tools.Offline: Tools {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        fail ToolError { message: "replay is offline and the tape has no result for ${name}" }
+    }
+}
+
+/// Serves tool calls from the tape while the run matches it, and records every call.
+pub layer Tools.Taped: Tools needs { Tools, Journal, std.sys.Clock } {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        let fp = fingerprint(tool_request(name, input))
+        if Journal.next_effect() is .Some(ev) {
+            if ev.kind == "tool" && ev.fingerprint == fp {
+                let out = field_str(ev.response, "output")
+                Journal.record(Event { kind: "tool", name: name.clone(), fingerprint: fp, request: input.clone(), response: ev.response.clone(), error: ev.error.clone(), ms: ev.ms, source: "tape" })
+                if !ev.error.is_empty() { fail ToolError { message: ev.error.clone() } }
+                return out
+            }
+            Journal.record(Event {
+                kind: "diverged", name: name.clone(), fingerprint: fp.clone(), request: input.clone(),
+                response: tape_summary(ev), error: "the tape expected ${ev.kind} ${ev.name} (${ev.fingerprint}) here",
+            })
+            Journal.mark_diverged()
+        }
+        let t0 = std.sys.Clock.now()
+        let result = try Tools.call(name, input)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        match result {
+            .Ok(out) => {
+                Journal.record(Event { kind: "tool", name: name.clone(), fingerprint: fp, request: input.clone(), response: tool_output(out), ms, source: "live" })
+                out.clone()
+            }
+            .Err(e) => {
+                if e.transient { fail ToolError { transient: true, message: e.message.clone() } }
+                Journal.record(Event { kind: "tool", name: name.clone(), fingerprint: fp, request: input.clone(), error: e.message.clone(), ms, source: "live" })
+                fail ToolError { message: e.message.clone() }
+            }
+        }
+    }
+}
+
+/// Chaos testing: makes tool calls fail transiently, like a flaky network.
+pub layer Tools.Flaky: Tools needs { Tools, Chaos, Journal } {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        if Chaos.strike("tool") {
+            Journal.record(Event { kind: "fault", name: name.clone(), error: "connection reset (injected)", source: "injected" })
+            fail ToolError { transient: true, message: "connection reset (injected by chaos)" }
+        }
+        Tools.call(name, input)?
+    }
+}
+
+// ---- chaos -----------------------------------------------------------------------
+
+/// Decides where faults land. A seeded plan makes every chaos run reproducible.
+pub service Chaos {
+    fn strike(site: str) -> bool;
+}
+
+/// No faults.
+pub layer Chaos.Off: Chaos {
+    fn strike(site: str) -> bool { false }
+}
+
+/// Faults about `percent`% of calls, chosen by a seeded generator, never more than
+/// `MAX_STREAK` in a row at one site, so a runtime that retries `MAX_STREAK` times always
+/// gets through.
+pub layer Chaos.Seeded(move seed: u64, move percent: u64): Chaos {
+    let st: std.sync.Shared<std.sync.Mutex<ChaosState>> = new_chaos_state(seed)
+
+    fn strike(site: str) -> bool {
+        std.sync.Shared.with_mutex(st, { mut s =>
+            s.rng = splitmix64(s.rng)
+            let hit = (s.rng % 100) < percent
+            let is_model = site == "model"
+            let streak = if is_model { s.model_streak } else { s.tool_streak }
+            let fire = hit && streak < MAX_STREAK
+            if is_model {
+                s.model_streak = if fire { s.model_streak + 1 } else { 0 }
+            } else {
+                s.tool_streak = if fire { s.tool_streak + 1 } else { 0 }
+            }
+            fire
+        })
+    }
+}
+
+/// The most faults Chaos.Seeded puts in a row at one site.
+pub const MAX_STREAK: u64 = 2
+
+/// State behind `Chaos.Seeded`.
+@derive(Copy)
+pub struct ChaosState {
+    pub rng: u64
+    pub model_streak: u64 = 0
+    pub tool_streak: u64 = 0
+}
+
+/// One step of the SplitMix64 generator.
+@overflow(wrap)
+pub fn splitmix64(x: u64) -> u64 {
+    let z = x + 0x9E3779B97F4A7C15
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+priv fn new_chaos_state(seed: u64) -> std.sync.Shared<std.sync.Mutex<ChaosState>> {
+    std.sync.Shared.new_mutex<ChaosState>(ChaosState { rng: seed })
+}
+
+priv fn new_counter() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(0)
+}
+
+/// The value a tool call is fingerprinted by: its name and input.
+pub fn tool_request(name: str, input: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", jstr(name))
+    o.push("input", input)
+    o.finish()
+}
+
+/// How a tool's output is stored in an event.
+pub fn tool_output(out: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("output", jstr(out))
+    o.finish()
+}
+
+/// What the tape had at a divergence, for the dashboard to show side by side.
+priv fn tape_summary(ev: Event) -> std.json.Value {
+    let o = std.json.object()
+    o.push("kind", jstr(ev.kind))
+    o.push("name", jstr(ev.name))
+    o.push("fingerprint", jstr(ev.fingerprint))
+    o.push("request", ev.request)
+    o.finish()
+}

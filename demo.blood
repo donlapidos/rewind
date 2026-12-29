@@ -1,0 +1,67 @@
+/// A scripted job-scout run, for trying Rewind without an API key or network.
+/// The model and the tools are canned; everything else (the loop, recording, replay, chaos) is real.
+namespace rewind
+
+priv fn r(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// The model's side of the demo, one response per turn.
+pub fn demo_script() -> Vec<std.json.Value> {
+    [
+        r(r#"{"id":"msg_demo_1","type":"message","role":"assistant","model":"scripted-demo","stop_reason":"tool_use",
+              "content":[{"type":"text","text":"I'll start by reading the resume."},
+                         {"type":"tool_use","id":"toolu_d1","name":"read_resume","input":{}}],
+              "usage":{"input_tokens":1450,"output_tokens":42}}"#),
+        r(r#"{"id":"msg_demo_2","type":"message","role":"assistant","model":"scripted-demo","stop_reason":"tool_use",
+              "content":[{"type":"text","text":"Strong infrastructure and automation background. Let me look at Acme's platform roles."},
+                         {"type":"tool_use","id":"toolu_d2","name":"list_jobs","input":{"board":"acme","keyword":"platform"}}],
+              "usage":{"input_tokens":2210,"output_tokens":51}}"#),
+        r(r#"{"id":"msg_demo_3","type":"message","role":"assistant","model":"scripted-demo","stop_reason":"tool_use",
+              "content":[{"type":"text","text":"Two roles look promising. Opening both."},
+                         {"type":"tool_use","id":"toolu_d3","name":"get_job","input":{"board":"acme","job_id":101}},
+                         {"type":"tool_use","id":"toolu_d4","name":"get_job","input":{"board":"acme","job_id":102}}],
+              "usage":{"input_tokens":2480,"output_tokens":77}}"#),
+        r(r##"{"id":"msg_demo_4","type":"message","role":"assistant","model":"scripted-demo","stop_reason":"tool_use",
+              "content":[{"type":"tool_use","id":"toolu_d5","name":"save_report","input":{"markdown":"# Shortlist\n\n## 1. Platform Engineer, Developer Tools (9/10)\nMeets: CI/CD automation, Azure, TypeScript.\nGap: no Kubernetes operator experience.\nNote: I build internal automation that saves teams hours a week, and would love to bring that to Acme's developer platform.\n\n## 2. Senior Platform Engineer, Data (6/10)\nMeets: cloud infrastructure, Python.\nGap: asks for 3+ years of Spark.\nNote: I have shipped data pipelines on Azure and am keen to go deeper on streaming systems."}}],
+              "usage":{"input_tokens":4120,"output_tokens":310}}"##),
+        r(r#"{"id":"msg_demo_5","type":"message","role":"assistant","model":"scripted-demo","stop_reason":"end_turn",
+              "content":[{"type":"text","text":"Saved a shortlist of 2 roles. Best match: Platform Engineer, Developer Tools (9/10): it lines up with your CI/CD and Azure automation work. The data role is a stretch because of its Spark requirement."}],
+              "usage":{"input_tokens":4460,"output_tokens":58}}"#),
+    ]
+}
+
+/// The tools' side of the demo.
+pub layer Tools.Demo: Tools {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        match name {
+            "read_resume" => DEMO_RESUME
+            "list_jobs" => "2 roles on acme\n101 | Platform Engineer, Developer Tools | Remote (US)\n102 | Senior Platform Engineer, Data | New York, NY"
+            "get_job" => {
+                if field_u64(input, "job_id") == 101 { DEMO_JOB_101 } else { DEMO_JOB_102 }
+            }
+            "save_report" => "saved (demo: nothing written)"
+            _ => { fail ToolError { message: "unknown tool $name" } }
+        }
+    }
+}
+
+pub const DEMO_RESUME: str = """
+    # Sample Candidate
+    Automation and web engineer. 5 years building internal tools.
+    - Built CI/CD pipelines and release automation on Azure DevOps (cut release time from 2 days to 2 hours)
+    - TypeScript and Node web apps; Python data scripts
+    - Azure Functions, Static Web Apps, Cosmos DB
+    - Built an LLM-powered assistant for internal support
+    """
+
+pub const DEMO_JOB_101: str = """
+    Platform Engineer, Developer Tools (Remote, US)
+    Build the internal platform our 400 engineers ship on: CI/CD, preview environments, release automation.
+    You have: 3+ years building developer tooling; strong TypeScript or Go; cloud experience (Azure or AWS).
+    Nice to have: Kubernetes operators, LLM tooling.
+    """
+
+pub const DEMO_JOB_102: str = """
+    Senior Platform Engineer, Data (New York)
+    Own the batch and streaming platform behind our analytics.
+    You have: 5+ years of data infrastructure; 3+ years of Spark; Python or Scala; cloud data warehouses.
+    """

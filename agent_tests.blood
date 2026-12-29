@@ -1,0 +1,103 @@
+namespace rewind
+
+priv fn reply(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// Two model turns: one tool call, then a final answer.
+priv fn script() -> Vec<std.json.Value> {
+    [
+        reply(r#"{"stop_reason":"tool_use","content":[{"type":"text","text":"Looking it up."},{"type":"tool_use","id":"t1","name":"lookup","input":{"q":"blood"}}],"usage":{"input_tokens":10,"output_tokens":5}}"#),
+        reply(r#"{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t2","name":"broken","input":{}}],"usage":{"input_tokens":15,"output_tokens":3}}"#),
+        reply(r#"{"stop_reason":"end_turn","content":[{"type":"text","text":"Done: found it."}],"usage":{"input_tokens":20,"output_tokens":6}}"#),
+    ]
+}
+
+priv fn spec(system: str) -> AgentSpec {
+    AgentSpec { system: system.clone(), task: "find blood", tools: jlist([]) }
+}
+
+/// A deterministic toolbox: `lookup` echoes its query, `broken` always fails.
+pub layer Tools.Echo: Tools {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        if name == "broken" { fail ToolError { message: "boom" } }
+        "result for ${field_str(input, "q")}"
+    }
+}
+
+priv fn record_once() -> Vec<Event> needs { std.sys.Fs, std.sys.Clock } {
+    provide { Journal.Tape([], ""), Model.Script(script()), Model.Taped, Tools.Echo, Tools.Taped } {
+        let _ = run_agent(spec("be brief"))
+        Journal.snapshot()
+    }
+}
+
+test "the agent loop runs tools and returns the final answer" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Journal.Tape([], ""), Model.Script(script()), Model.Taped, Tools.Echo, Tools.Taped } {
+            let o = run_agent(spec("be brief"))
+            assert o.final_text == "Done: found it."
+            assert o.stop == "end_turn"
+            assert o.turns == 3 && o.tool_calls == 2
+            assert o.input_tokens == 45 && o.output_tokens == 14
+        }
+    }
+}
+
+test "a recorded run replays offline with identical effects" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let recorded = record_once()
+        let replayed = provide { Journal.Tape(recorded.clone(), ""), Model.Offline, Model.Taped, Tools.Offline, Tools.Taped } {
+            let o = run_agent(spec("be brief"))
+            assert o.final_text == "Done: found it."
+            Journal.snapshot()
+        }
+        let v = compare_runs(recorded, replayed)
+        assert v.identical
+        assert v.effects_a == 5 && v.served_from_tape == 5 && v.live_calls == 0
+    }
+}
+
+test "changing the prompt makes replay report where the run diverged" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let recorded = record_once()
+        let replayed = provide { Journal.Tape(recorded.clone(), ""), Model.Offline, Model.Taped, Tools.Offline, Tools.Taped } {
+            let o = run_agent(spec("be thorough"))
+            assert o.stop == "error"
+            Journal.snapshot()
+        }
+        let v = compare_runs(recorded, replayed)
+        assert !v.identical
+        assert v.first_difference == 0
+        let saw = false
+        for e in replayed { if e.kind == "diverged" { saw = true } }
+        assert saw
+    }
+}
+
+test "a run survives injected faults and still matches its recording" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let recorded = record_once()
+        let replayed = provide {
+            Journal.Tape(recorded.clone(), ""), Chaos.Seeded(seed, 40),
+            Model.Offline, Model.Taped, Model.Flaky,
+            Tools.Offline, Tools.Taped, Tools.Flaky,
+        } {
+            let _ = run_agent(spec("be brief"))
+            Journal.snapshot()
+        }
+        let v = compare_runs(recorded, replayed)
+        assert v.identical
+        assert v.faults == v.retries
+    }
+}
+
+test "traces survive a round trip through JSON Lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let recorded = record_once()
+        let back = trace_from_jsonl(trace_to_jsonl(recorded))?
+        assert back == recorded
+    }
+}
+
+test "backoff doubles from half a second" {
+    assert backoff_ms(0) == 500 && backoff_ms(1) == 1000 && backoff_ms(3) == 4000
+}

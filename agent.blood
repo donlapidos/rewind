@@ -1,0 +1,202 @@
+/// The agent loop: ask the model, run the tools it asks for, repeat until it answers.
+namespace rewind
+
+/// What an agent run is asked to do.
+pub struct AgentSpec {
+    pub model: str = "claude-opus-5-5"
+    pub system: str
+    pub task: str
+    /// Tool definitions in Messages API form (an array of `{name, description, input_schema}`).
+    pub tools: std.json.Value
+    pub max_turns: u64 = 16
+    pub max_tokens: u64 = 16000
+    pub effort: str = "medium"
+}
+
+/// How a run ended.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Outcome {
+    pub final_text: str = ""
+    /// `end_turn`, `max_tokens`, `refusal`, `max_turns` or `error`.
+    pub stop: str = ""
+    pub turns: u64 = 0
+    pub tool_calls: u64 = 0
+    pub retries: u64 = 0
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub error: str = ""
+}
+
+/// How many times a transient failure is retried before the run gives up on that call.
+pub const MAX_RETRIES: u64 = 3
+
+/// Runs the agent to completion. Every effect goes through `Model` and `Tools`, so the same
+/// code runs live, from a tape, or under chaos depending on the layers provided.
+pub fn run_agent(spec: AgentSpec) -> Outcome needs { Model, Tools, Journal, std.sys.Clock } {
+    Journal.record(Event { kind: "run_start", name: spec.model.clone(), request: spec_summary(spec) })
+    let out = Outcome {}
+    let messages: Vec<std.json.Value> = [user_text(spec.task)]
+    loop (turn: u64 = 0) {
+        if turn >= spec.max_turns {
+            out.stop = "max_turns"
+            break
+        }
+        out.turns = turn + 1
+        let req = build_request(spec, messages)
+        let reply = complete_with_retry(req, mut out) catch {
+            ModelError { kind, message, .. } => {
+                out.stop = "error"
+                out.error = "model call failed ($kind): $message"
+                break
+            }
+        }
+        let usage = field(reply, "usage")
+        out.input_tokens += field_u64(usage, "input_tokens")
+        out.output_tokens += field_u64(usage, "output_tokens")
+        let content = field(reply, "content")
+        messages.push(assistant_message(content))
+        let stop = field_str(reply, "stop_reason")
+        if stop == "pause_turn" { continue(turn + 1) }
+        if stop != "tool_use" {
+            out.stop = if stop.is_empty() { "end_turn" } else { stop }
+            out.final_text = text_of(content)
+            break
+        }
+        let results: Vec<std.json.Value> = []
+        for block in items(content) {
+            if field_str(block, "type") == "tool_use" {
+                out.tool_calls += 1
+                let id = field_str(block, "id")
+                let name = field_str(block, "name")
+                let input = field(block, "input")
+                let r = call_tool_with_retry(name, input, mut out)
+                results.push(tool_result(id, r.0, r.1))
+            }
+        }
+        messages.push(user_blocks(move results))
+        continue(turn + 1)
+    }
+    Journal.record(Event { kind: "run_end", response: std.json.Value.parse(std.json.encode(out)) ?? std.json.Value.Null })
+    out
+}
+
+/// Calls the model, absorbing overloads, rate limits and network errors with backoff.
+priv fn complete_with_retry(req: std.json.Value, mut out: Outcome) -> std.json.Value needs { Model, Journal, std.sys.Clock } fails { ModelError } {
+    loop (attempt: u64 = 0) {
+        let r = try Model.complete(req)
+        match move r {
+            .Ok(v) => { return v }
+            .Err(e) => {
+                if !e.retryable() || attempt >= MAX_RETRIES { fail e }
+                let wait = backoff_ms(attempt)
+                out.retries += 1
+                Journal.record(Event { kind: "retry", name: "model", error: "${e.kind}: ${e.message}", ms: wait })
+                std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+                continue(attempt + 1)
+            }
+        }
+    }
+}
+
+/// Calls a tool, retrying transient failures. Returns the text for the model and whether it
+/// is an error (a failed tool is reported to the model, not fatal to the run).
+priv fn call_tool_with_retry(name: str, input: std.json.Value, mut out: Outcome) -> (str, bool) needs { Tools, Journal, std.sys.Clock } {
+    loop (attempt: u64 = 0) {
+        let r = try Tools.call(name, input)
+        match move r {
+            .Ok(text) => { return (text, false) }
+            .Err(e) => {
+                if !e.transient || attempt >= MAX_RETRIES { return (e.message, true) }
+                let wait = backoff_ms(attempt)
+                out.retries += 1
+                Journal.record(Event { kind: "retry", name: name.clone(), error: e.message, ms: wait })
+                std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+                continue(attempt + 1)
+            }
+        }
+    }
+}
+
+/// Exponential backoff: 500 ms, 1 s, 2 s, ...
+pub fn backoff_ms(attempt: u64) -> u64 {
+    500 << std.num.min(attempt, 6)
+}
+
+/// Builds one Messages API request from the spec and the conversation so far.
+pub fn build_request(spec: AgentSpec, messages: Vec<std.json.Value>) -> std.json.Value {
+    let effort = std.json.object()
+    effort.push("effort", jstr(spec.effort))
+    let o = std.json.object()
+    o.push("model", jstr(spec.model))
+    o.push("max_tokens", jnum(spec.max_tokens))
+    o.push("system", jstr(spec.system))
+    o.push("tools", spec.tools)
+    o.push("output_config", effort.finish())
+    o.push("messages", jlist(messages.clone()))
+    o.finish()
+}
+
+/// The text blocks of a response, joined.
+pub fn text_of(content: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    for block in items(content) {
+        if field_str(block, "type") == "text" { parts.push(field_str(block, "text")) }
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn user_text(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", jstr("user"))
+    o.push("content", jstr(text))
+    o.finish()
+}
+
+priv fn user_blocks(move blocks: Vec<std.json.Value>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", jstr("user"))
+    o.push("content", jlist(move blocks))
+    o.finish()
+}
+
+/// The assistant turn is passed back exactly as received (thinking blocks included).
+priv fn assistant_message(content: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", jstr("assistant"))
+    o.push("content", content)
+    o.finish()
+}
+
+priv fn tool_result(id: str, text: str, is_error: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", jstr("tool_result"))
+    o.push("tool_use_id", jstr(id))
+    o.push("content", jstr(text))
+    if is_error { o.push("is_error", jbool(true)) }
+    o.finish()
+}
+
+pub fn spec_summary(spec: AgentSpec) -> std.json.Value {
+    let o = std.json.object()
+    o.push("model", jstr(spec.model))
+    o.push("task", jstr(spec.task))
+    o.push("system", jstr(spec.system))
+    o.push("tools", spec.tools)
+    o.push("max_turns", jnum(spec.max_turns))
+    o.push("max_tokens", jnum(spec.max_tokens))
+    o.push("effort", jstr(spec.effort))
+    o.finish()
+}
+
+/// Rebuilds the spec a run was started with from its `run_start` event.
+pub fn spec_from_summary(v: std.json.Value) -> AgentSpec {
+    AgentSpec {
+        model: field_str(v, "model"),
+        task: field_str(v, "task"),
+        system: field_str(v, "system"),
+        tools: field(v, "tools"),
+        max_turns: field_u64(v, "max_turns"),
+        max_tokens: field_u64(v, "max_tokens"),
+        effort: field_str(v, "effort"),
+    }
+}

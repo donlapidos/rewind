@@ -1,0 +1,74 @@
+/// The live model: Claude over the Messages API.
+namespace rewind
+
+pub const API_URL: str = "https://api.anthropic.com/v1/messages"
+pub const API_VERSION: str = "2026-10-21"
+
+/// How to authenticate: an API key (`x-api-key`) or an OAuth access token (`Authorization: Bearer`).
+pub struct Credential {
+    pub secret: str
+    pub bearer: bool = false
+}
+
+/// Calls Claude. Requests are sent exactly as the agent built them, so what is recorded is
+/// what was sent.
+pub layer Model.Anthropic(move cred: Credential): Model needs { http.Client } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        let built = build_http_request(cred, req) catch {
+            _ => { fail ModelError { kind: "auth", message: "the credential is not a valid header value" } }
+        }
+        let resp = http.Client.execute(built) catch {
+            http.ClientError.Request { kind, .. } => {
+                fail ModelError { kind: "network", message: std.text.show(kind) }
+            }
+            http.ClientError.Response { status, .. } => {
+                fail ModelError { status, kind: kind_for_status(status), message: "HTTP $status" }
+            }
+        }
+        let text = resp.text() catch {
+            _ => { fail ModelError { status: resp.status, kind: "server", message: "the response body was not text" } }
+        }
+        if resp.status >= 200 && resp.status < 300 {
+            return std.json.Value.parse(text) catch {
+                std.json.Bad { .. } => { fail ModelError { status: resp.status, kind: "server", message: "the response was not JSON" } }
+            }
+        }
+        let detail = api_error_message(text)
+        fail ModelError { status: resp.status, kind: kind_for_status(resp.status), message: detail }
+    }
+}
+
+priv fn build_http_request(cred: Credential, req: std.json.Value) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = http.ClientRequest.post(API_URL)
+        .with_header("anthropic-version", API_VERSION)?
+        .with_header("content-type", "application/json")?
+        .with_json_body(req.encode())
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 600_000, total_ms: 900_000, idle_ms: 600_000 })
+        .with_max_response_bytes(32 * 1024 * 1024)
+    if cred.bearer { r.with_bearer(cred.secret)? } else { r.with_header("x-api-key", cred.secret)? }
+}
+
+/// Maps an HTTP status to the error kinds the retry policy understands.
+pub fn kind_for_status(status: u16) -> str {
+    match status {
+        429 => "rate_limited"
+        529 => "overloaded"
+        401 | 403 => "auth"
+        _ => if status >= 500 { "server" } else { "bad_request" }
+    }
+}
+
+/// The `error.message` of an API error body, or the raw body when it has none.
+priv fn api_error_message(text: str) -> str {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let m = field_str(field(v, "error"), "message")
+    if m.is_empty() { clip(text, 300) } else { m }
+}
+
+/// At most `n` bytes of `s`, cut on a character boundary.
+pub fn clip(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let cut = s.floor_char_boundary(n)
+    let head: view str = s[..cut]
+    "${head.to_owned()}…"
+}

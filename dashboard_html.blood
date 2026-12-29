@@ -1,0 +1,409 @@
+/// The dashboard page: one self-contained HTML file served from the binary.
+namespace rewind
+
+pub const DASHBOARD_HTML: str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rewind — flight recorder for AI agents</title>
+<style>
+  :root {
+    --bg: #0c0d10; --panel: #13151a; --panel2: #191c22; --line: #262a33; --line2: #323743;
+    --text: #e8e6e1; --dim: #9a9ca3; --faint: #6b6e76;
+    --rec: #ff4d3d; --model: #a78bfa; --tool: #2dd4bf; --fault: #f87171; --retry: #fbbf24;
+    --ok: #4ade80; --div: #fb923c; --tape: #60a5fa;
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+  button, input, textarea { font: inherit; color: inherit; }
+  .app { display: grid; grid-template-columns: 320px 1fr; grid-template-rows: 56px 1fr; height: 100vh; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .logo { font: 700 18px/1 var(--mono); letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  .logo .mark { color: var(--rec); letter-spacing: -0.2em; }
+  .tagline { color: var(--dim); font-size: 13px; }
+  .spacer { flex: 1; }
+  .live { display: flex; align-items: center; gap: 8px; color: var(--dim); font: 12px var(--mono); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+  .dot.on { background: var(--rec); box-shadow: 0 0 0 0 rgba(255,77,61,.6); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(255,77,61,0); } 100% { box-shadow: 0 0 0 0 rgba(255,77,61,0); } }
+
+  aside { border-right: 1px solid var(--line); overflow-y: auto; background: var(--panel); }
+  .side-h { padding: 14px 16px 8px; font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
+  .run { display: block; width: 100%; text-align: left; background: none; border: 0; border-left: 2px solid transparent; padding: 10px 14px 10px 14px; cursor: pointer; }
+  .run:hover { background: var(--panel2); }
+  .run.sel { background: var(--panel2); border-left-color: var(--rec); }
+  .run.child { padding-left: 30px; }
+  .run .rid { font: 12px var(--mono); color: var(--dim); display: flex; gap: 8px; align-items: center; }
+  .run .rtask { margin-top: 2px; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run.child .rtask { color: var(--dim); }
+  .pill { font: 600 10px/1 var(--mono); padding: 3px 6px; border-radius: 4px; border: 1px solid currentColor; text-transform: uppercase; letter-spacing: .04em; }
+  .pill.ok { color: var(--ok); } .pill.err { color: var(--fault); } .pill.div { color: var(--div); } .pill.f { color: var(--retry); } .pill.rec { color: var(--rec); }
+
+  main { overflow-y: auto; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 28px 32px 80px; }
+  .empty { max-width: 720px; margin: 8vh auto; padding: 0 32px; }
+  .empty h1 { font: 600 28px/1.2 var(--sans); margin: 0 0 12px; letter-spacing: -0.02em; }
+  .empty p { color: var(--dim); font-size: 15px; }
+  .ideas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 28px 0; }
+  .idea { border: 1px solid var(--line); border-radius: 10px; padding: 16px; background: var(--panel); }
+  .idea b { display: block; font: 600 13px var(--mono); margin-bottom: 6px; }
+  .idea span { color: var(--dim); font-size: 13px; }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  .cmd { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12.5px var(--mono); color: var(--text); margin: 6px 0; }
+
+  .crumbs { font: 12px var(--mono); color: var(--faint); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .crumbs a { color: var(--tape); cursor: pointer; text-decoration: none; }
+  h2.task { font: 600 22px/1.3 var(--sans); letter-spacing: -0.015em; margin: 8px 0 18px; }
+  .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .tile { background: var(--panel); padding: 14px 16px; }
+  .tile .k { font: 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+  .tile .v { font: 600 22px/1.2 var(--mono); margin-top: 4px; }
+  .tile .s { font-size: 12px; color: var(--dim); }
+
+  .actions { display: flex; gap: 10px; margin: 18px 0; flex-wrap: wrap; align-items: center; }
+  .btn { background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 14px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 13px; }
+  .btn:hover { border-color: var(--dim); }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .btn.primary:hover { background: #fff; }
+  .btn:disabled { opacity: .5; cursor: wait; }
+  .knob { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font: 12px var(--mono); }
+  .knob input { width: 56px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 8px; font: 12px var(--mono); }
+
+  .verdict { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 0 0 18px; background: var(--panel); display: grid; gap: 10px; }
+  .verdict.ok { border-color: rgba(74,222,128,.4); }
+  .verdict.bad { border-color: rgba(251,146,60,.5); }
+  .verdict .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .verdict .big { font: 700 15px var(--mono); letter-spacing: .04em; }
+  .verdict.ok .big { color: var(--ok); } .verdict.bad .big { color: var(--div); }
+  .verdict .facts { display: flex; gap: 18px; flex-wrap: wrap; font: 12px var(--mono); color: var(--dim); }
+  .verdict .facts b { color: var(--text); font-weight: 600; }
+  .seeds { display: flex; flex-wrap: wrap; gap: 4px; }
+  .seed { width: 22px; height: 22px; border-radius: 4px; display: grid; place-items: center; font: 10px var(--mono); color: var(--bg); }
+  .seed.ok { background: var(--ok); } .seed.bad { background: var(--div); }
+  textarea.sys { width: 100%; min-height: 140px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 12px; font: 12.5px/1.5 var(--mono); resize: vertical; }
+
+  .tape { margin: 24px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 12px 14px; }
+  .tape-top { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .tape-top .label { font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
+  .transport { display: flex; gap: 4px; }
+  .transport button { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; width: 32px; height: 28px; cursor: pointer; font: 12px var(--mono); }
+  .transport button:hover { border-color: var(--dim); }
+  .reel { display: flex; gap: 3px; align-items: stretch; height: 34px; }
+  .cell { flex: 1 1 0; min-width: 6px; border-radius: 3px; cursor: pointer; opacity: .55; transition: opacity .15s, transform .15s; position: relative; }
+  .cell:hover { opacity: .9; }
+  .cell.at { opacity: 1; transform: scaleY(1.15); outline: 2px solid var(--text); outline-offset: 1px; }
+  .k-model { background: var(--model); } .k-tool { background: var(--tool); } .k-fault { background: var(--fault); }
+  .k-retry { background: var(--retry); } .k-diverged { background: var(--div); } .k-mark { background: var(--line2); }
+  .legend { display: flex; gap: 14px; margin-top: 10px; font: 11px var(--mono); color: var(--faint); flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+  .events { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .ev { border-top: 1px solid var(--line); background: var(--panel); }
+  .ev:first-child { border-top: 0; }
+  .ev.at { background: var(--panel2); box-shadow: inset 3px 0 0 var(--text); }
+  .ev-row { display: grid; grid-template-columns: 44px 88px 70px 1fr auto; gap: 10px; padding: 10px 14px; cursor: pointer; align-items: center; }
+  .ev-row .n { font: 12px var(--mono); color: var(--faint); }
+  .ev-row .kind { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .05em; }
+  .ev-row .src { font: 11px var(--mono); color: var(--faint); }
+  .ev-row .src.tape { color: var(--tape); } .ev-row .src.live { color: var(--rec); } .ev-row .src.injected { color: var(--fault); }
+  .ev-row .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; }
+  .ev-row .ms { font: 11px var(--mono); color: var(--faint); }
+  .c-model { color: var(--model); } .c-tool { color: var(--tool); } .c-fault { color: var(--fault); } .c-retry { color: var(--retry); }
+  .c-diverged { color: var(--div); } .c-run_start, .c-run_end, .c-replay_of { color: var(--dim); }
+  .ev-body { display: none; padding: 4px 14px 16px 158px; }
+  .ev.open .ev-body { display: block; }
+  .blk { margin: 8px 0; }
+  .blk .t { font: 600 11px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+  pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto; }
+  .say { white-space: pre-wrap; background: var(--bg); border-left: 2px solid var(--model); padding: 8px 12px; border-radius: 0 6px 6px 0; font-size: 13.5px; }
+  .call { font: 12px var(--mono); color: var(--tool); margin: 6px 0 2px; }
+  .diffgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .del { background: rgba(248,113,113,.12); } .add { background: rgba(74,222,128,.12); }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel2); border: 1px solid var(--line2); padding: 10px 14px; border-radius: 8px; font-size: 13px; display: none; }
+  @media (max-width: 900px) { .app { grid-template-columns: 1fr; } aside { display: none; } .tiles { grid-template-columns: repeat(2, 1fr); } .ideas { grid-template-columns: 1fr; } .ev-body { padding-left: 14px; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo"><span class="mark">◀◀</span> rewind</div>
+    <div class="tagline">flight recorder for AI agents: record every run, replay it offline, break it on purpose</div>
+    <div class="spacer"></div>
+    <div class="live"><span class="dot" id="livedot"></span><span id="livetxt">idle</span></div>
+  </header>
+  <aside><div class="side-h">Runs</div><div id="runs"></div></aside>
+  <main id="main"></main>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (n) => Number(n || 0).toLocaleString();
+const state = { runs: [], sel: null, detail: null, at: -1, open: new Set(), playing: null, results: {} };
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+
+// ---- sidebar ---------------------------------------------------------------------
+async function loadRuns() {
+  try { state.runs = await api("/api/runs"); } catch (e) { return; }
+  const live = state.runs.some((r) => !r.stop);
+  $("#livedot").classList.toggle("on", live);
+  $("#livetxt").textContent = live ? "recording" : `${state.runs.length} runs`;
+  renderSidebar();
+  if (!state.sel && state.runs.length) select(state.runs.find((r) => !r.replay_of)?.id || state.runs[0].id);
+  if (!state.runs.length) renderEmpty();
+}
+function pills(r) {
+  const p = [];
+  if (!r.stop) p.push('<span class="pill rec">rec</span>');
+  else if (r.diverged) p.push('<span class="pill div">diverged</span>');
+  else if (r.stop === "end_turn") p.push('<span class="pill ok">ok</span>');
+  else p.push(`<span class="pill err">${esc(r.stop)}</span>`);
+  if (r.faults) p.push(`<span class="pill f">${r.faults} faults</span>`);
+  return p.join(" ");
+}
+function renderSidebar() {
+  const originals = state.runs.filter((r) => !r.replay_of);
+  const kids = (id) => state.runs.filter((r) => r.replay_of === id);
+  let html = "";
+  for (const r of originals) {
+    html += item(r, false);
+    for (const k of kids(r.id)) html += item(k, true);
+  }
+  for (const r of state.runs.filter((r) => r.replay_of && !originals.some((o) => o.id === r.replay_of))) html += item(r, true);
+  $("#runs").innerHTML = html || '<div class="side-h" style="text-transform:none">No runs yet.</div>';
+}
+function item(r, child) {
+  const label = child ? (r.diverged ? "replay · diverged" : "replay") : esc(r.task || r.model);
+  return `<button class="run ${child ? "child" : ""} ${state.sel === r.id ? "sel" : ""}" onclick="select('${r.id}')">
+    <div class="rid">${esc(r.id)} ${pills(r)}</div><div class="rtask">${label}</div></button>`;
+}
+function renderEmpty() {
+  $("#main").innerHTML = `<div class="empty">
+    <h1>Agents are hard to debug because no two runs are alike.</h1>
+    <p>Rewind records every model call and tool call an agent makes. A recorded run can be replayed offline, exactly, in milliseconds, then broken on purpose to prove the agent survives failures.</p>
+    <div class="ideas">
+      <div class="idea"><b>● record</b><span>Every effect lands on a tape: requests, responses, timings.</span></div>
+      <div class="idea"><b>◀◀ replay</b><span>Re-run from the tape with no API calls. Change a prompt and see exactly where behavior forks.</span></div>
+      <div class="idea"><b>⚡ chaos</b><span>Inject overloads and network drops; check the run still ends the same way.</span></div>
+    </div>
+    <p>Start with a scripted run (no API key needed):</p>
+    <div class="cmd">rewind demo</div>
+    <p>or record a live one:</p>
+    <div class="cmd">rewind scout --boards anthropic,figma --resume resume.md</div></div>`;
+}
+
+// ---- a run -----------------------------------------------------------------------
+async function select(id) {
+  if (state.sel !== id) { state.at = -1; state.open = new Set(); stop(); }
+  state.sel = id;
+  renderSidebar();
+  try { state.detail = await api(`/api/runs/${id}`); } catch (e) { toast(e.message); return; }
+  renderRun();
+}
+function tile(k, v, s) { return `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || "&nbsp;"}</div></div>`; }
+function renderRun() {
+  const { summary: s, events } = state.detail;
+  const sys = (events.find((e) => e.kind === "run_start")?.request?.system) || "";
+  const parent = s.replay_of ? `<span>replay of <a onclick="select('${s.replay_of}')">${esc(s.replay_of)}</a></span>` : "";
+  const res = (state.results[s.id] || []).join("");
+  $("#main").innerHTML = `<div class="wrap">
+    <div class="crumbs"><span>${esc(s.id)}</span><span>·</span><span>${esc(s.model)}</span>${parent ? "<span>·</span>" + parent : ""}</div>
+    <h2 class="task">${esc(s.task)}</h2>
+    <div class="tiles">
+      ${tile("model calls", s.model_calls, s.from_tape ? `${s.from_tape} effects from tape` : "live")}
+      ${tile("tool calls", s.tool_calls, "")}
+      ${tile("tokens", fmt(s.input_tokens + s.output_tokens), `${fmt(s.input_tokens)} in · ${fmt(s.output_tokens)} out`)}
+      ${tile("faults absorbed", `${s.faults}`, `${s.retries} retries`)}
+      ${tile("effect time", (s.ms / 1000).toFixed(1) + "s", s.stop ? `stop: ${esc(s.stop)}` : "recording…")}
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="b-replay" onclick="replay()">◀◀ Replay offline</button>
+      <button class="btn" id="b-chaos" onclick="chaos()">⚡ Chaos sweep</button>
+      <span class="knob">plans <input id="seeds" type="number" value="24" min="1" max="200"></span>
+      <span class="knob">fault rate % <input id="pct" type="number" value="40" min="0" max="90"></span>
+      <button class="btn" onclick="toggleEdit()">✎ Change prompt &amp; replay</button>
+    </div>
+    <div id="edit" style="display:none; margin-bottom:18px">
+      <textarea class="sys" id="sys">${esc(sys)}</textarea>
+      <div class="actions" style="margin:10px 0 0"><button class="btn primary" onclick="replay(true)">Replay with this prompt</button>
+      <span class="knob">The tape answers only requests it has seen, so a changed prompt shows exactly where the run forks.</span></div>
+    </div>
+    <div id="results">${res}</div>
+    ${s.final_text ? `<div class="blk"><div class="t">final answer</div><div class="say">${esc(s.final_text)}</div></div>` : ""}
+    ${s.error ? `<div class="blk"><div class="t">error</div><pre>${esc(s.error)}</pre></div>` : ""}
+    <div class="tape">
+      <div class="tape-top"><span class="label">tape</span><div class="spacer"></div>
+        <div class="transport"><button title="start" onclick="seek(0)">⏮</button><button title="back" onclick="seek(state.at-1)">◀</button>
+        <button title="play" id="playbtn" onclick="play()">▶</button><button title="forward" onclick="seek(state.at+1)">▶▶</button></div></div>
+      <div class="reel">${events.map((e, i) => `<div class="cell ${kindClass(e)} ${i === state.at ? "at" : ""}" title="#${e.seq} ${esc(e.kind)} ${esc(e.name)}" onclick="seek(${i})"></div>`).join("")}</div>
+      <div class="legend"><span><i class="k-model"></i>model</span><span><i class="k-tool"></i>tool</span><span><i class="k-fault"></i>injected fault</span><span><i class="k-retry"></i>retry</span><span><i class="k-diverged"></i>diverged</span><span><i class="k-mark"></i>start / end</span></div>
+    </div>
+    <div class="events">${events.map(renderEvent).join("")}</div>
+  </div>`;
+}
+function kindClass(e) { return ["model","tool","fault","retry","diverged"].includes(e.kind) ? `k-${e.kind}` : "k-mark"; }
+function gist(e) {
+  switch (e.kind) {
+    case "run_start": return `started ${esc(e.request?.model)}`;
+    case "replay_of": return `replay of ${esc(e.name)}${e.request?.chaos_seed ? ` · chaos seed ${e.request.chaos_seed} at ${e.request.percent}%` : ""}${e.request?.system_changed ? " · prompt changed" : ""}`;
+    case "model": {
+      const c = e.response?.content || [];
+      const text = c.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
+      const calls = c.filter((b) => b.type === "tool_use").map((b) => b.name);
+      return [text ? `“${esc(text.slice(0, 120))}”` : "", calls.length ? `<span class="c-tool">→ ${calls.map(esc).join(", ")}</span>` : ""].filter(Boolean).join(" ") || esc(e.response?.stop_reason);
+    }
+    case "tool": return `<span class="c-tool">${esc(e.name)}</span> ${esc(JSON.stringify(e.request)).slice(0, 80)} ${e.error ? `<span class="c-fault">✕ ${esc(e.error)}</span>` : `→ ${esc((e.response?.output || "").split("\n")[0].slice(0, 90))}`}`;
+    case "fault": return `<span class="c-fault">${esc(e.name)}: ${esc(e.error)}</span>`;
+    case "retry": return `${esc(e.name)} retried after ${e.ms} ms <span class="c-faint">(${esc(e.error)})</span>`;
+    case "diverged": return `<span class="c-diverged">${esc(e.error)}</span>`;
+    case "run_end": return `finished: ${esc(e.response?.stop)} · ${e.response?.turns} turns · ${e.response?.tool_calls} tool calls`;
+  }
+  return esc(e.kind);
+}
+function renderEvent(e, i) {
+  const open = state.open.has(i);
+  return `<div class="ev ${open ? "open" : ""} ${i === state.at ? "at" : ""}" id="ev${i}">
+    <div class="ev-row" onclick="toggle(${i})"><span class="n">#${String(e.seq).padStart(2, "0")}</span>
+      <span class="kind c-${esc(e.kind)}">${esc(e.kind.replace("_", " "))}</span><span class="src ${esc(e.source)}">${esc(e.source)}</span>
+      <span class="sum">${gist(e)}</span><span class="ms">${e.ms ? e.ms + " ms" : ""}</span></div>
+    <div class="ev-body">${open ? detail(e) : ""}</div></div>`;
+}
+function pretty(v) { return esc(JSON.stringify(v, null, 2)); }
+function detail(e) {
+  if (e.kind === "model") {
+    const c = e.response?.content || [];
+    const msgs = e.request?.messages || [];
+    const last = msgs[msgs.length - 1];
+    let html = `<div class="blk"><div class="t">fingerprint</div><code>${esc(e.fingerprint)}</code> · ${msgs.length} messages in context</div>`;
+    if (last) html += `<div class="blk"><div class="t">last message sent</div><pre>${pretty(last.content)}</pre></div>`;
+    html += `<div class="blk"><div class="t">response</div>`;
+    for (const b of c) {
+      if (b.type === "text") html += `<div class="say">${esc(b.text)}</div>`;
+      else if (b.type === "tool_use") html += `<div class="call">→ ${esc(b.name)}</div><pre>${pretty(b.input)}</pre>`;
+      else if (b.type === "thinking") html += `<div class="call" style="color:var(--faint)">thinking block (kept for the next turn)</div>`;
+    }
+    html += `</div><div class="blk"><div class="t">usage</div><code>${esc(JSON.stringify(e.response?.usage || {}))}</code></div>`;
+    return html;
+  }
+  if (e.kind === "tool") return `<div class="blk"><div class="t">input</div><pre>${pretty(e.request)}</pre></div>
+    <div class="blk"><div class="t">${e.error ? "error" : "output"}</div><pre>${esc(e.error || e.response?.output)}</pre></div>`;
+  if (e.kind === "diverged") return divergence(e);
+  return `<pre>${pretty({ request: e.request, response: e.response, error: e.error || undefined })}</pre>`;
+}
+function divergence(e) {
+  const want = e.response?.request || {}, got = e.request || {};
+  const rows = [];
+  const keys = new Set([...Object.keys(want), ...Object.keys(got)]);
+  for (const k of keys) {
+    const a = JSON.stringify(want[k]), b = JSON.stringify(got[k]);
+    if (a === b) continue;
+    if (k === "messages") {
+      const ma = want.messages || [], mb = got.messages || [];
+      let i = 0; while (i < ma.length && i < mb.length && JSON.stringify(ma[i]) === JSON.stringify(mb[i])) i++;
+      rows.push(`<div class="blk"><div class="t">messages differ from message ${i} (− tape had · + run asked for)</div>${lineDiff(JSON.stringify(ma[i], null, 2), JSON.stringify(mb[i], null, 2))}</div>`);
+    } else {
+      const text = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+      rows.push(`<div class="blk"><div class="t">${esc(k)} (− tape had · + run asked for)</div>${lineDiff(text(want[k]), text(got[k]))}</div>`);
+    }
+  }
+  return `<div class="blk"><div class="t">why replay stopped here</div><span style="color:var(--dim)">The tape only answers requests it has seen. This request differs from the recorded one:</span></div>${rows.join("") || "<pre>same request, different kind of effect</pre>"}`;
+}
+function lineDiff(a, b) {
+  const A = String(a ?? "").split("\n"), B = String(b ?? "").split("\n");
+  const n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { out.push(["=", A[i]]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) out.push(["-", A[i++]]);
+    else out.push(["+", B[j++]]);
+  }
+  while (i < n) out.push(["-", A[i++]]);
+  while (j < m) out.push(["+", B[j++]]);
+  return `<pre>${out.map(([k, t]) => k === "=" ? `<span style="color:var(--faint)">  ${esc(t)}</span>` : `<span class="${k === "-" ? "del" : "add"}">${k} ${esc(t)}</span>`).join("\n")}</pre>`;
+}
+function pushResult(id, html) { const list = state.results[id] || []; list.unshift(html); state.results[id] = list.slice(0, 3); }
+function toggle(i) { state.open.has(i) ? state.open.delete(i) : state.open.add(i); state.at = i; renderRun(); }
+function seek(i) {
+  const n = state.detail?.events.length || 0;
+  if (!n) return;
+  state.at = Math.max(0, Math.min(n - 1, i));
+  renderRun();
+  document.getElementById(`ev${state.at}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+function play() {
+  if (state.playing) return stop();
+  if (state.at >= (state.detail?.events.length || 0) - 1) state.at = -1;
+  $("#playbtn").textContent = "❚❚";
+  state.playing = setInterval(() => {
+    if (state.at >= state.detail.events.length - 1) return stop();
+    seek(state.at + 1);
+    $("#playbtn").textContent = "❚❚";
+  }, 450);
+}
+function stop() { clearInterval(state.playing); state.playing = null; const b = $("#playbtn"); if (b) b.textContent = "▶"; }
+function toggleEdit() { const d = $("#edit"); d.style.display = d.style.display === "none" ? "block" : "none"; }
+
+// ---- actions -----------------------------------------------------------------------
+async function replay(withPrompt) {
+  const id = state.sel, b = $("#b-replay");
+  b.disabled = true;
+  try {
+    const body = withPrompt ? { system: $("#sys").value } : {};
+    const { result: r, elapsed_ms } = await api(`/api/runs/${id}/replay`, body);
+    const v = r.verdict;
+    const html = v.identical
+      ? `<div class="verdict ok"><div class="head"><span class="big">IDENTICAL</span><span>${esc(v.detail)}</span></div>
+         <div class="facts"><span><b>${v.served_from_tape}</b> effects served from tape</span><span><b>0</b> API calls</span><span>replayed in <b>${elapsed_ms} ms</b></span><span>saved as <a class="mono" style="color:var(--tape);cursor:pointer" onclick="select('${r.id}')">${esc(r.id)}</a></span></div></div>`
+      : `<div class="verdict bad"><div class="head"><span class="big">DIVERGED AT EFFECT ${v.first_difference}</span><span>${esc(v.detail)}</span></div>
+         <div class="facts"><span><b>${v.served_from_tape}</b> effects matched before the fork</span><span>replayed in <b>${elapsed_ms} ms</b></span><span>open <a class="mono" style="color:var(--tape);cursor:pointer" onclick="openDivergence('${r.id}')">${esc(r.id)}</a> to see the difference</span></div></div>`;
+    pushResult(id, html);
+    await loadRuns();
+    renderRun();
+  } catch (e) { toast(e.message); }
+  b.disabled = false;
+}
+async function openDivergence(id) {
+  await select(id);
+  const i = state.detail.events.findIndex((e) => e.kind === "diverged");
+  if (i >= 0) { state.open.add(i); seek(i); }
+}
+async function chaos() {
+  const id = state.sel, b = $("#b-chaos");
+  const seeds = +$("#seeds").value || 24, percent = +$("#pct").value || 40;
+  b.disabled = true; b.textContent = "⚡ Running…";
+  try {
+    const r = await api(`/api/runs/${id}/chaos`, { seeds, percent });
+    const all = r.passed === r.results.length;
+    pushResult(id, `<div class="verdict ${all ? "ok" : "bad"}">
+      <div class="head"><span class="big">${r.passed}/${r.results.length} FAULT PLANS SURVIVED</span>
+      <span>${all ? "every chaos replay ended exactly like the original run" : "some fault plans changed the outcome"}</span></div>
+      <div class="facts"><span><b>${fmt(r.total_faults)}</b> faults injected</span><span>at <b>${percent}%</b> fault rate</span><span>all plans in <b>${r.elapsed_ms} ms</b></span></div>
+      <div class="seeds">${r.results.map((s) => `<div class="seed ${s.identical ? "ok" : "bad"}" title="seed ${s.seed}: ${s.faults} faults, ${s.retries} retries — ${esc(s.detail)}">${s.faults}</div>`).join("")}</div></div>`);
+    renderRun();
+  } catch (e) { toast(e.message); }
+  b.disabled = false; b.textContent = "⚡ Chaos sweep";
+}
+
+// ---- live updates ------------------------------------------------------------------
+setInterval(async () => {
+  await loadRuns();
+  const s = state.runs.find((r) => r.id === state.sel);
+  if (s && !s.stop) { state.detail = await api(`/api/runs/${s.id}`); renderRun(); }
+}, 1500);
+loadRuns();
+</script>
+</body>
+</html>
+"##

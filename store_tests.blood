@@ -1,0 +1,50 @@
+namespace rewind
+
+test "job descriptions lose their escaped HTML" {
+    let s = "&lt;p&gt;Build &amp;amp; ship&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Go&lt;/li&gt;&lt;/ul&gt;"
+    assert html_to_text(s) == "Build & ship Go"
+}
+
+test "run ids cannot leave the runs folder" {
+    assert valid_run_id("20261229-155654-demo-r2")
+    assert !valid_run_id("../secrets")
+    assert !valid_run_id("a/b")
+    assert !valid_run_id("")
+}
+
+test "API statuses map to retry classes" {
+    assert kind_for_status(529) == "overloaded" && kind_for_status(429) == "rate_limited"
+    assert kind_for_status(503) == "server" && kind_for_status(400) == "bad_request"
+    assert ModelError { kind: kind_for_status(529) }.retryable()
+    assert !ModelError { kind: kind_for_status(401) }.retryable()
+}
+
+test "clip cuts on a character boundary" {
+    assert clip("héllo", 2) == "h…"
+    assert clip("short", 10) == "short"
+}
+
+test "a saved run replays from disk and survives a chaos sweep" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("runs")?
+        provide { Journal.Tape([], run_path("runs", "r1")), Chaos.Off, Model.Script(demo_script()), Model.Taped, Tools.Demo, Tools.Taped } {
+            let o = run_agent(AgentSpec { model: "scripted-demo", system: SCOUT_SYSTEM, task: "t", tools: jlist([]) })
+            assert o.stop == "end_turn"
+        }
+        let s = summarize("r1", load_run("runs", "r1")?)
+        assert s.model_calls == 5 && s.tool_calls == 5 && s.stop == "end_turn"
+
+        let r = replay_run("runs", "r1", ReplayOptions {})?
+        assert r.id == "r1-r1" && r.verdict.identical && r.verdict.live_calls == 0
+
+        let again = replay_run("runs", "r1-r1", ReplayOptions {})?
+        assert again.id == "r1-r2"
+
+        let sweep = chaos_sweep("runs", "r1", 25, 45)?
+        assert sweep.passed == 25 && sweep.total_faults > 0
+
+        let changed = replay_run("runs", "r1", ReplayOptions { system: "different" })?
+        assert !changed.verdict.identical && changed.verdict.first_difference == 0
+        assert list_runs("runs").len() == 4
+    }
+}

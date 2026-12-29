@@ -1,0 +1,194 @@
+/// Runs on disk (`runs/<id>.jsonl`), their summaries, and replaying them.
+namespace rewind
+
+/// Where runs are kept: `$REWIND_RUNS`, or `runs` in the current directory.
+pub fn runs_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("REWIND_RUNS") ?? "runs"
+}
+
+pub fn run_path(dir: str, id: str) -> str { std.path.join(dir, "$id.jsonl") }
+
+/// A run id from the wall clock: `20261229-235901`.
+pub fn new_run_id() -> str needs { std.sys.Clock } {
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let digits = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for i in 0..stamp.len() {
+        let c = stamp.byte(i)
+        if c >= '0' && c <= '9' && n < 14 {
+            if n == 8 { digits.push_byte('-') }
+            digits.push_byte(c)
+            n += 1
+        }
+    }
+    digits.to_str() ?? "run"
+}
+
+/// Run ids are names of files we wrote; refuse anything that could leave the runs folder.
+pub fn valid_run_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// A run that could not be read.
+@derive(std.Show)
+pub struct RunError { pub message: str }
+
+pub fn load_run(dir: str, id: str) -> Vec<Event> needs { std.sys.Fs } fails { RunError } {
+    if !valid_run_id(id) { fail RunError { message: "'$id' is not a run id" } }
+    let text = std.sys.Fs.read_text(run_path(dir, id)) catch {
+        _ => { fail RunError { message: "no run named $id in $dir" } }
+    }
+    trace_from_jsonl(text) catch { _ => { fail RunError { message: "run $id is not a valid trace" } } }
+}
+
+/// One line in the run list.
+@derive(std.Json, std.Show)
+pub struct RunSummary {
+    pub id: str
+    pub task: str = ""
+    pub model: str = ""
+    pub replay_of: str = ""
+    pub stop: str = ""
+    pub final_text: str = ""
+    pub error: str = ""
+    pub model_calls: u64 = 0
+    pub tool_calls: u64 = 0
+    pub faults: u64 = 0
+    pub retries: u64 = 0
+    pub diverged: bool = false
+    pub from_tape: u64 = 0
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub ms: u64 = 0
+}
+
+pub fn summarize(id: str, events: Vec<Event>) -> RunSummary {
+    let s = RunSummary { id: id.clone() }
+    for e in events {
+        match e.kind {
+            "replay_of" => { s.replay_of = e.name.clone() }
+            "run_start" => {
+                s.task = field_str(e.request, "task")
+                s.model = field_str(e.request, "model")
+            }
+            "model" => {
+                s.model_calls += 1
+                s.ms += e.ms
+                if e.source == "tape" { s.from_tape += 1 }
+            }
+            "tool" => {
+                s.tool_calls += 1
+                s.ms += e.ms
+                if e.source == "tape" { s.from_tape += 1 }
+            }
+            "fault" => { s.faults += 1 }
+            "retry" => { s.retries += 1 }
+            "diverged" => { s.diverged = true }
+            "run_end" => {
+                s.stop = field_str(e.response, "stop")
+                s.final_text = clip(field_str(e.response, "final_text"), 400)
+                s.error = field_str(e.response, "error")
+                s.input_tokens = field_u64(e.response, "input_tokens")
+                s.output_tokens = field_u64(e.response, "output_tokens")
+            }
+            _ => ()
+        }
+    }
+    s
+}
+
+/// Every run in `dir`, newest first.
+pub fn list_runs(dir: str) -> Vec<RunSummary> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.ends_with(".jsonl") {
+            let stem: view str = e.name[..e.name.len() - 6]
+            names.push(stem.to_owned())
+        }
+    }
+    names.sort()
+    let out: Vec<RunSummary> = []
+    loop (i: u64 = names.len()) {
+        if i == 0 { break }
+        let id = names[i - 1].clone()
+        let events = load_run(dir, id) ?? []
+        out.push(summarize(id, events))
+        continue(i - 1)
+    }
+    out
+}
+
+/// How to replay a run.
+pub struct ReplayOptions {
+    /// `0` turns chaos off; any other value seeds the fault plan.
+    pub chaos_seed: u64 = 0
+    pub percent: u64 = 40
+    /// Replaces the system prompt, to see where a prompt change makes the run diverge.
+    pub system: str = ""
+    /// Write the replay to disk as a new run.
+    pub save: bool = true
+}
+
+/// The outcome of a replay, written to disk as a new run.
+@derive(std.Json, std.Show)
+pub struct ReplayResult {
+    pub id: str
+    pub original: str
+    pub verdict: Verdict
+    pub outcome: Outcome
+}
+
+/// Replays a run offline: the model and tools are never called; their answers come from the
+/// tape. Anything the tape cannot answer is reported as a divergence.
+pub fn replay_run(dir: str, id: str, opts: ReplayOptions) -> ReplayResult needs { std.sys.Fs, std.sys.Clock } fails { RunError } {
+    let original = load_run(dir, id)?
+    let spec = spec_of(original)?
+    if !opts.system.is_empty() { spec.system = opts.system.clone() }
+    let new_id = if opts.save { replay_id(dir, id) } else { "" }
+    let path = if opts.save { run_path(dir, new_id) } else { "" }
+    let percent = if opts.chaos_seed == 0 { 0 } else { opts.percent }
+    // Replays run on a virtual clock: retry backoff costs no real time.
+    let r = provide {
+        std.sys.Clock.Fixed, Journal.Tape(original.clone(), path), Chaos.Seeded(opts.chaos_seed, percent),
+        Model.Offline, Model.Taped, Model.Flaky,
+        Tools.Offline, Tools.Taped, Tools.Flaky,
+    } {
+        Journal.record(Event { kind: "replay_of", name: id.clone(), request: replay_options_json(opts) })
+        let outcome = run_agent(spec)
+        (outcome, Journal.snapshot())
+    }
+    ReplayResult { id: new_id, original: id.clone(), verdict: compare_runs(original, r.1), outcome: r.0 }
+}
+
+/// The spec a run was started with.
+pub fn spec_of(events: Vec<Event>) -> AgentSpec fails { RunError } {
+    for e in events {
+        if e.kind == "run_start" { return spec_from_summary(e.request) }
+    }
+    fail RunError { message: "the run has no run_start event" }
+}
+
+/// `<id>-r1`, `<id>-r2`, ... for replays of `id` (replays of replays count from the original).
+priv fn replay_id(dir: str, id: str) -> str needs { std.sys.Fs } {
+    let base = if (try id.find("-r")) is .Ok(at) { let b: view str = id[..at]; b.to_owned() } else { id.clone() }
+    loop (k: u64 = 1) {
+        let candidate = "$base-r$k"
+        if !(std.sys.Fs.exists(run_path(dir, candidate)) ?? false) { break candidate }
+        continue(k + 1)
+    }
+}
+
+priv fn replay_options_json(opts: ReplayOptions) -> std.json.Value {
+    let o = std.json.object()
+    o.push("chaos_seed", jnum(opts.chaos_seed))
+    o.push("percent", jnum(opts.percent))
+    o.push("system_changed", jbool(!opts.system.is_empty()))
+    o.finish()
+}
