@@ -1,0 +1,259 @@
+/// Other model providers. The agent and the tape speak the Messages API shape; this layer
+/// translates to and from the OpenAI-style Chat Completions format that OpenAI, OpenRouter,
+/// Gemini, Groq, Ollama and LM Studio all accept. Translation happens below the recorder, so a
+/// run recorded with any provider replays, diverges and chaos-tests exactly the same way.
+namespace rewind
+
+/// Where to send requests and how to authenticate.
+pub struct Provider {
+    /// `anthropic`, `openai`, `openrouter`, `gemini`, `groq`, `ollama` or `custom`.
+    pub name: str
+    /// Base URL of an OpenAI-compatible API, ending before `/chat/completions`.
+    pub base_url: str = ""
+    /// API key; empty for local servers such as Ollama.
+    pub key: str = ""
+    /// Set for an Anthropic OAuth token (`Authorization: Bearer`) rather than an API key.
+    pub bearer: bool = false
+    /// The model used when `--model` is not given; empty when the user must choose.
+    pub default_model: str = ""
+}
+
+/// Calls any OpenAI-compatible Chat Completions endpoint.
+pub layer Model.OpenAICompat(move p: Provider): Model needs { http.Client } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } { compat_complete(p, req)? }
+}
+
+/// Sends one request to the provider: Claude directly, anyone else through the translation.
+pub layer Model.Live(move p: Provider): Model needs { http.Client } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        if p.name == "anthropic" { anthropic_complete(Credential { secret: p.key.clone(), bearer: p.bearer }, req)? }
+        else { compat_complete(p, req)? }
+    }
+}
+
+pub fn compat_complete(p: Provider, req: std.json.Value) -> std.json.Value needs { http.Client } fails { ModelError } {
+        let built = build_compat_request(p, to_chat_request(req, p.name)) catch {
+            _ => { fail ModelError { kind: "auth", message: "the API key is not a valid header value" } }
+        }
+        let resp = http.Client.execute(built) catch {
+            http.ClientError.Request { kind, .. } => {
+                fail ModelError { kind: "network", message: "${std.text.show(kind)} (is ${p.base_url} reachable?)" }
+            }
+            http.ClientError.Response { status, .. } => {
+                fail ModelError { status, kind: kind_for_status(status), message: "HTTP $status" }
+            }
+        }
+        let text = resp.text() catch {
+            _ => { fail ModelError { status: resp.status, kind: "server", message: "the response body was not text" } }
+        }
+        if resp.status < 200 || resp.status >= 300 {
+            // OpenAI-style servers report overload as 503 or 429; both are already retryable.
+            fail ModelError { status: resp.status, kind: kind_for_status(resp.status), message: api_error_message(text) }
+        }
+        let v = std.json.Value.parse(text) catch {
+            std.json.Bad { .. } => { fail ModelError { status: resp.status, kind: "server", message: "the response was not JSON" } }
+        }
+        from_chat_response(v)?
+}
+
+priv fn build_compat_request(p: Provider, body: std.json.Value) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = http.ClientRequest.post("${p.base_url}/chat/completions")
+        .with_header("content-type", "application/json")?
+        .with_json_body(body.encode())
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 600_000, total_ms: 900_000, idle_ms: 600_000 })
+        .with_max_response_bytes(32 * 1024 * 1024)
+    if p.key.is_empty() { r } else { r.with_bearer(p.key)? }
+}
+
+/// Messages API request -> Chat Completions request.
+pub fn to_chat_request(req: std.json.Value, provider: str) -> std.json.Value {
+    let msgs: Vec<std.json.Value> = []
+    let system = field_str(req, "system")
+    if !system.is_empty() { msgs.push(chat_msg("system", system)) }
+    for m in items(field(req, "messages")) {
+        let role = field_str(m, "role")
+        let content = field(m, "content")
+        if content.as_str() is .Some(s) {
+            msgs.push(chat_msg(role, s))
+            continue
+        }
+        if role == "assistant" {
+            msgs.push(assistant_to_chat(content))
+            continue
+        }
+        // A user turn: tool results become `tool` messages; any text becomes one user message.
+        let texts: Vec<str> = []
+        for b in items(content) {
+            let t = field_str(b, "type")
+            if t == "tool_result" {
+                let o = std.json.object()
+                o.push("role", jstr("tool"))
+                o.push("tool_call_id", jstr(field_str(b, "tool_use_id")))
+                let body = field_str(b, "content")
+                o.push("content", jstr(if field(b, "is_error") == jbool(true) { "ERROR: $body" } else { body }))
+                msgs.push(o.finish())
+            } else if t == "text" {
+                texts.push(field_str(b, "text"))
+            }
+        }
+        if !texts.is_empty() { msgs.push(chat_msg("user", std.text.join(texts, "\n"))) }
+    }
+    let tools: Vec<std.json.Value> = []
+    for t in items(field(req, "tools")) {
+        let f = std.json.object()
+        f.push("name", jstr(field_str(t, "name")))
+        f.push("description", jstr(field_str(t, "description")))
+        f.push("parameters", field(t, "input_schema"))
+        let o = std.json.object()
+        o.push("type", jstr("function"))
+        o.push("function", f.finish())
+        tools.push(o.finish())
+    }
+    let o = std.json.object()
+    o.push("model", jstr(field_str(req, "model")))
+    // OpenAI's reasoning models reject `max_tokens`; everyone else still expects it.
+    let limit_key = if provider == "openai" { "max_completion_tokens" } else { "max_tokens" }
+    o.push(limit_key, jnum(field_u64(req, "max_tokens")))
+    o.push("messages", jlist(move msgs))
+    if !tools.is_empty() { o.push("tools", jlist(move tools)) }
+    o.finish()
+}
+
+priv fn assistant_to_chat(content: std.json.Value) -> std.json.Value {
+    let texts: Vec<str> = []
+    let calls: Vec<std.json.Value> = []
+    for b in items(content) {
+        let t = field_str(b, "type")
+        if t == "text" {
+            texts.push(field_str(b, "text"))
+        } else if t == "tool_use" {
+            let f = std.json.object()
+            f.push("name", jstr(field_str(b, "name")))
+            f.push("arguments", jstr(field(b, "input").encode()))
+            let c = std.json.object()
+            c.push("id", jstr(field_str(b, "id")))
+            c.push("type", jstr("function"))
+            c.push("function", f.finish())
+            calls.push(c.finish())
+        }
+        // thinking blocks are Claude-specific and are not sent to other providers
+    }
+    let o = std.json.object()
+    o.push("role", jstr("assistant"))
+    o.push("content", if texts.is_empty() { std.json.Value.Null } else { jstr(std.text.join(texts, "\n")) })
+    if !calls.is_empty() { o.push("tool_calls", jlist(move calls)) }
+    o.finish()
+}
+
+/// Chat Completions response -> Messages API response, so the agent loop and the tape never
+/// see the difference.
+pub fn from_chat_response(v: std.json.Value) -> std.json.Value fails { ModelError } {
+    let choices = items(field(v, "choices"))
+    if choices.is_empty() {
+        fail ModelError { kind: "server", message: "the response had no choices: ${clip(v.encode(), 200)}" }
+    }
+    let choice = choices.get_cloned(0) ?? std.json.Value.Null
+    let msg = field(choice, "message")
+    let blocks: Vec<std.json.Value> = []
+    let text = field_str(msg, "content")
+    if !text.trim().is_empty() {
+        let o = std.json.object()
+        o.push("type", jstr("text"))
+        o.push("text", jstr(text))
+        blocks.push(o.finish())
+    }
+    for c in items(field(msg, "tool_calls")) {
+        let f = field(c, "function")
+        let args = field_str(f, "arguments")
+        let input = if args.trim().is_empty() { std.json.object().finish() } else {
+            std.json.Value.parse(args) catch {
+                std.json.Bad { .. } => {
+                    fail ModelError { kind: "bad_output", message: "the model sent tool arguments that are not JSON: ${clip(args, 200)}" }
+                }
+            }
+        }
+        let o = std.json.object()
+        o.push("type", jstr("tool_use"))
+        o.push("id", jstr(field_str(c, "id")))
+        o.push("name", jstr(field_str(f, "name")))
+        o.push("input", input)
+        blocks.push(o.finish())
+    }
+    let finish = field_str(choice, "finish_reason")
+    let has_calls = !items(field(msg, "tool_calls")).is_empty()
+    let stop = if has_calls || finish == "tool_calls" { "tool_use" }
+        else if finish == "length" { "max_tokens" }
+        else if finish == "content_filter" { "refusal" }
+        else { "end_turn" }
+    let usage = field(v, "usage")
+    let u = std.json.object()
+    u.push("input_tokens", jnum(field_u64(usage, "prompt_tokens")))
+    u.push("output_tokens", jnum(field_u64(usage, "completion_tokens")))
+    let o = std.json.object()
+    o.push("id", jstr(field_str(v, "id")))
+    o.push("type", jstr("message"))
+    o.push("role", jstr("assistant"))
+    o.push("model", jstr(field_str(v, "model")))
+    o.push("content", jlist(move blocks))
+    o.push("stop_reason", jstr(stop))
+    o.push("usage", u.finish())
+    o.finish()
+}
+
+priv fn chat_msg(role: str, content: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", jstr(role))
+    o.push("content", jstr(content))
+    o.finish()
+}
+
+/// Picks the provider from `--provider`, or from whichever key is set.
+/// Order when several keys are set: Anthropic, OpenAI, OpenRouter, Gemini, Groq.
+pub fn choose_provider(name: str, base_url: str) -> Provider needs { std.sys.Env } fails { RunError } {
+    let pick = if !name.is_empty() { name }
+        else if !base_url.is_empty() { "custom" }
+        else if !env_or_empty("ANTHROPIC_API_KEY").is_empty() || !env_or_empty("ANTHROPIC_AUTH_TOKEN").is_empty() { "anthropic" }
+        else if !env_or_empty("OPENAI_API_KEY").is_empty() { "openai" }
+        else if !env_or_empty("OPENROUTER_API_KEY").is_empty() { "openrouter" }
+        else if !env_or_empty("GEMINI_API_KEY").is_empty() { "gemini" }
+        else if !env_or_empty("GROQ_API_KEY").is_empty() { "groq" }
+        else { "" }
+    let p = match pick {
+        "anthropic" => {
+            let k = env_or_empty("ANTHROPIC_API_KEY")
+            if !k.is_empty() { Provider { name: "anthropic", key: k, default_model: "claude-opus-5-5" } }
+            else { Provider { name: "anthropic", key: env_or_empty("ANTHROPIC_AUTH_TOKEN"), bearer: true, default_model: "claude-opus-5-5" } }
+        }
+        "openai" => Provider { name: "openai", base_url: "https://api.openai.com/v1", key: env_or_empty("OPENAI_API_KEY") }
+        "openrouter" => Provider { name: "openrouter", base_url: "https://openrouter.ai/api/v1", key: env_or_empty("OPENROUTER_API_KEY") }
+        "gemini" => Provider { name: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", key: env_or_empty("GEMINI_API_KEY") }
+        "groq" => Provider { name: "groq", base_url: "https://api.groq.com/openai/v1", key: env_or_empty("GROQ_API_KEY") }
+        "ollama" => Provider { name: "ollama", base_url: if base_url.is_empty() { "http://localhost:11434/v1" } else { base_url.clone() } }
+        "custom" => Provider { name: "custom", base_url: base_url.clone(), key: env_or_empty("REWIND_API_KEY") }
+        "" => { fail RunError { message: NO_PROVIDER } }
+        other => { fail RunError { message: "unknown provider `$other`: use anthropic, openai, openrouter, gemini, groq, ollama or custom" } }
+    }
+    let needs_key = p.name != "ollama" && p.name != "custom"
+    if needs_key && p.key.is_empty() {
+        fail RunError { message: "--provider ${p.name} needs its API key: set ${key_var(p.name)}" }
+    }
+    if p.name == "custom" && p.base_url.is_empty() {
+        fail RunError { message: "--provider custom needs --base-url (for example http://localhost:1234/v1)" }
+    }
+    p
+}
+
+priv fn key_var(name: str) -> str {
+    match name {
+        "anthropic" => "ANTHROPIC_API_KEY"
+        "openai" => "OPENAI_API_KEY"
+        "openrouter" => "OPENROUTER_API_KEY"
+        "gemini" => "GEMINI_API_KEY"
+        "groq" => "GROQ_API_KEY"
+        _ => "REWIND_API_KEY"
+    }
+}
+
+pub const NO_PROVIDER: str = "live runs need a model provider. Set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY or GROQ_API_KEY, or run a local model with --provider ollama --model NAME. `rewind demo` works without any of them."
+
+priv fn env_or_empty(key: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(key) ?? "" }

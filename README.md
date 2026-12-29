@@ -1,4 +1,5 @@
-# ◀◀ rewind
+| `anthropic.blood` | `Model.Anthropic`: Claude over the Messages API |
+| `providers.blood` | `Model.OpenAICompat` and `Model.Live`: OpenAI, OpenRouter, Gemini, Groq, Ollama and other OpenAI-compatible APIs |# ◀◀ rewind
 
 **A flight recorder for AI agents.** Rewind records every model call and tool call an agent makes,
 replays any run offline in milliseconds, pinpoints the exact step where a prompt change alters
@@ -46,10 +47,28 @@ gaps, drafts a short note to the hiring team, and saves a Markdown shortlist.
 ```sh
 rewind boards anthropic,figma --keyword engineer   # check board names (no key needed)
 cp resume.example.md resume.md                     # then edit it
-export ANTHROPIC_API_KEY=...                       # or ANTHROPIC_AUTH_TOKEN
+export ANTHROPIC_API_KEY=...                       # or any provider below
 rewind scout --boards anthropic,figma --focus "AI engineering" --top 5
 rewind scout --boards anthropic --chaos 7          # record a live run with faults injected
 ```
+
+### Any model provider
+
+Rewind uses whichever key is set, or the one `--provider` names:
+
+| Provider | Key | Example |
+|---|---|---|
+| Anthropic (default model `claude-opus-5-5`) | `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` | `rewind scout --boards figma` |
+| OpenAI | `OPENAI_API_KEY` | `rewind scout --boards figma --provider openai --model <model>` |
+| OpenRouter (hundreds of models) | `OPENROUTER_API_KEY` | `--provider openrouter --model <vendor/model>` |
+| Google Gemini | `GEMINI_API_KEY` | `--provider gemini --model <model>` |
+| Groq | `GROQ_API_KEY` | `--provider groq --model <model>` |
+| Ollama (local, free, no key) | none | `--provider ollama --model <model>` |
+| Any OpenAI-compatible server | `REWIND_API_KEY` (optional) | `--provider custom --base-url http://localhost:1234/v1 --model <model>` |
+
+The agent and the tape always speak one format (the Claude Messages API). `Model.OpenAICompat`
+translates to and from Chat Completions *below* the recorder, so a run recorded with any provider
+replays, diverges and chaos-tests the same way, and replay never needs that provider's key.
 
 Every live run is recorded, so you can replay it, chaos-test it, and compare prompt changes against it
 offline afterwards.
@@ -100,13 +119,14 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
 
 ### Tested properties
 
-`blood test` runs the suite (11 tests). The core claims are tests, not demos:
+`blood test` runs the suite (16 tests). The core claims are tests, not demos:
 
 - a recorded run replays offline with every effect served from the tape and zero live calls
 - changing the system prompt makes replay report divergence at effect 0
 - **for any chaos seed, a run with injected faults still matches its recording** (a property test;
   `blood test -k survives --seeds 500` checks 500 fault plans)
 - traces survive a JSON Lines round trip
+- a run recorded through an OpenAI-style provider replays offline exactly and survives a chaos sweep
 
 ## Layout
 
@@ -124,7 +144,7 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
 | `main.blood` | The CLI |
 | `demo.blood` | The scripted demo (canned model and tools) |
 
-About 2,300 lines of Blood. The build is a single ~2 MB native binary with the dashboard embedded.
+About 2,700 lines of Blood. The build is a single ~2 MB native binary with the dashboard embedded.
 
 ## Built with Blood
 

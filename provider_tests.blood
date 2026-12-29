@@ -1,0 +1,84 @@
+namespace rewind
+
+/// A fake OpenAI-compatible provider: translates each request (as the real layer does), keeps
+/// the last one for inspection, and answers with canned Chat Completions replies.
+layer Model.ChatScript(move replies: Vec<str>): Model {
+    let next: std.sync.Shared<std.sync.Mutex<u64>> = new_counter()
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        let _ = to_chat_request(req, "openai")
+        let i = std.sync.Shared.with_mutex(next, { mut n =>
+            let at = n
+            n += 1
+            at
+        })
+        let raw = replies.get_cloned(i) ?? ""
+        let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => { fail ModelError { kind: "bad_output", message: "bad fixture" } } }
+        from_chat_response(v)?
+    }
+}
+
+
+const CHAT_TOOL_CALL: str = r#"{"id":"c1","model":"gpt-x","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"rust\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#
+const CHAT_DONE: str = r#"{"id":"c2","model":"gpt-x","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Found it."}}],"usage":{"prompt_tokens":150,"completion_tokens":5}}"#
+
+fn chat_spec() -> AgentSpec {
+    let tools = std.json.Value.parse(r#"[{"name":"lookup","description":"look something up","input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}]"#) ?? std.json.Value.Null
+    AgentSpec { model: "gpt-x", provider: "openai", system: "be brief", task: "find rust", tools }
+}
+
+test "chat responses become Messages API responses" {
+    let v = std.json.Value.parse(CHAT_TOOL_CALL)?
+    let m = from_chat_response(v)?
+    assert field_str(m, "stop_reason") == "tool_use"
+    let block = items(field(m, "content")).get_cloned(0) ?? std.json.Value.Null
+    assert field_str(block, "type") == "tool_use" && field_str(block, "id") == "call_1"
+    assert field_str(field(block, "input"), "q") == "rust"
+    assert field_u64(field(m, "usage"), "input_tokens") == 100
+    let done = from_chat_response(std.json.Value.parse(CHAT_DONE)?)?
+    assert field_str(done, "stop_reason") == "end_turn" && text_of(field(done, "content")) == "Found it."
+}
+
+test "Messages API requests become chat requests" {
+    let req = std.json.Value.parse(r#"{"model":"gpt-x","max_tokens":900,"system":"be brief","tools":[{"name":"lookup","description":"d","input_schema":{"type":"object"}}],
+      "messages":[{"role":"user","content":"find rust"},
+                  {"role":"assistant","content":[{"type":"thinking","thinking":""},{"type":"text","text":"Looking."},{"type":"tool_use","id":"call_1","name":"lookup","input":{"q":"rust"}}]},
+                  {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"no such page","is_error":true}]}]}"#)?
+    let c = to_chat_request(req, "openai")
+    assert field_u64(c, "max_completion_tokens") == 900
+    let msgs = items(field(c, "messages"))
+    assert msgs.len() == 4
+    assert field_str(msgs.get_cloned(0) ?? std.json.Value.Null, "role") == "system"
+    let asst = msgs.get_cloned(2) ?? std.json.Value.Null
+    assert field_str(asst, "content") == "Looking."
+    let call = items(field(asst, "tool_calls")).get_cloned(0) ?? std.json.Value.Null
+    assert field_str(field(call, "function"), "arguments") == "{\"q\":\"rust\"}"
+    let tool = msgs.get_cloned(3) ?? std.json.Value.Null
+    assert field_str(tool, "role") == "tool" && field_str(tool, "tool_call_id") == "call_1"
+    assert field_str(tool, "content") == "ERROR: no such page"
+    let fn_def = field(items(field(c, "tools")).get_cloned(0) ?? std.json.Value.Null, "function")
+    assert field_str(fn_def, "name") == "lookup"
+    assert field_u64(to_chat_request(req, "ollama"), "max_tokens") == 900
+}
+
+test "bad tool arguments from a model are reported, not crashed on" {
+    let v = std.json.Value.parse(r#"{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"x","function":{"name":"lookup","arguments":"{oops"}}]}}]}"#)?
+    let r = try from_chat_response(v)
+    assert r is .Err(_)
+}
+
+test "a run recorded through another provider replays offline exactly" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("runs")?
+        provide { Journal.Tape([], run_path("runs", "p1")), Chaos.Off, Model.ChatScript([CHAT_TOOL_CALL, CHAT_DONE]), Model.Taped, Tools.Echo, Tools.Taped } {
+            let o = run_agent(chat_spec())
+            assert o.stop == "end_turn" && o.tool_calls == 1 && o.final_text == "Found it."
+            assert o.input_tokens == 250
+        }
+        let r = replay_run("runs", "p1", ReplayOptions {})?
+        assert r.verdict.identical && r.verdict.live_calls == 0 && r.verdict.served_from_tape == 3
+        let sweep = chaos_sweep("runs", "p1", 20, 50)?
+        assert sweep.passed == 20
+        let s = summarize("p1", load_run("runs", "p1")?)
+        assert s.model == "gpt-x"
+    }
+}

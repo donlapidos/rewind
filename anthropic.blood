@@ -16,7 +16,10 @@ pub struct Credential {
 /// Calls Claude. Requests are sent exactly as the agent built them, so what is recorded is
 /// what was sent.
 pub layer Model.Anthropic(move cred: Credential): Model needs { http.Client } {
-    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } { anthropic_complete(cred, req)? }
+}
+
+pub fn anthropic_complete(cred: Credential, req: std.json.Value) -> std.json.Value needs { http.Client } fails { ModelError } {
         let built = build_http_request(cred, req) catch {
             _ => { fail ModelError { kind: "auth", message: "the credential is not a valid header value" } }
         }
@@ -38,7 +41,6 @@ pub layer Model.Anthropic(move cred: Credential): Model needs { http.Client } {
         }
         let detail = api_error_message(text)
         fail ModelError { status: resp.status, kind: kind_for_status(resp.status), message: detail }
-    }
 }
 
 priv fn build_http_request(cred: Credential, req: std.json.Value) -> http.ClientRequest fails { http.InvalidHeader } {

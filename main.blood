@@ -8,7 +8,7 @@ pub const HELP: str = """
 
     usage:
       rewind scout --boards anthropic,figma [--focus TEXT] [--top N] [--resume FILE]
-                   [--model ID] [--chaos SEED] [--percent N]
+                   [--provider P] [--model ID] [--base-url URL] [--chaos SEED] [--percent N]
                                    run the job-scout agent live and record it
       rewind demo                  record a scripted demo run (no API key needed)
       rewind boards a,b[,c] [--keyword K]
@@ -22,7 +22,10 @@ pub const HELP: str = """
       rewind serve [--port N]      open the dashboard (default http://localhost:7777)
       rewind mcp                   serve runs to MCP clients over stdio
 
-    Live runs read ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN). Runs live in ./runs
+    Live runs use whichever key is set: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN),
+    OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY or GROQ_API_KEY; --provider picks one.
+    Local models: --provider ollama --model NAME. Any other OpenAI-compatible server:
+    --provider custom --base-url URL (key in REWIND_API_KEY). Runs live in ./runs
     (set REWIND_RUNS to move them).
     """
 
@@ -49,9 +52,11 @@ pub fn main() -> u8 {
 // ---- commands ----------------------------------------------------------------------
 
 priv fn cmd_scout(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    let cred = credential() catch {
+    let provider = choose_provider(flag(args, "--provider") ?? "", flag(args, "--base-url") ?? "") catch {
         RunError { message } => { say("$message\n"); return 2 }
     }
+    let model = flag(args, "--model") ?? provider.default_model.clone()
+    if model.is_empty() { say("--provider ${provider.name} needs --model (the provider's model name)\n"); return 2 }
     let boards_arg = flag(args, "--boards") ?? ""
     if boards_arg.is_empty() { say("scout needs --boards, e.g. --boards anthropic,figma\n"); return 2 }
     let boards: Vec<str> = []
@@ -63,7 +68,8 @@ priv fn cmd_scout(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys
     let resume = flag(args, "--resume") ?? "resume.md"
     if !(std.sys.Fs.exists(resume) ?? false) { say("no resume at $resume (pass --resume FILE)\n"); return 2 }
     let spec = AgentSpec {
-        model: flag(args, "--model") ?? "claude-opus-5-5",
+        model,
+        provider: provider.name.clone(),
         system: SCOUT_SYSTEM,
         task: scout_task(boards, flag(args, "--focus") ?? "", top),
         tools: std.json.Value.parse(SCOUT_TOOLS) ?? std.json.Value.Null,
@@ -74,17 +80,17 @@ priv fn cmd_scout(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys
     let report = std.path.join(dir, "$id-report.md")
     let seed = std.num.parse_u64(flag(args, "--chaos") ?? "0") ?? 0
     let percent = if seed == 0 { 0 } else { std.num.parse_u64(flag(args, "--percent") ?? "30") ?? 30 }
-    say("recording run $id (${spec.model})\n\n")
+    say("recording run $id (${spec.model} via ${spec.provider})\n\n")
     let outcome = provide {
         Journal.Tape([], run_path(dir, id)), Journal.Echo, Chaos.Seeded(seed, percent),
-        Model.Anthropic(cred), Model.Taped, Model.Flaky,
+        Model.Live(provider), Model.Taped, Model.Flaky,
         Tools.Scout(resume, report.clone()), Tools.Taped, Tools.Flaky,
     } {
         run_agent(spec)
     }
     say("\n")
     print_outcome(outcome)
-    say("\nsaved runs/$id.jsonl")
+    say("\nsaved ${run_path(dir, id)}")
     if std.sys.Fs.exists(report) ?? false { say(" and $report") }
     say("\nreplay it offline:  rewind replay $id\n")
     if outcome.stop == "error" { 1 } else { 0 }
@@ -285,12 +291,6 @@ pub fn flag(args: Vec<str>, name: str) -> Option<str> {
 }
 
 /// The API credential from the environment.
-pub fn credential() -> Credential needs { std.sys.Env } fails { RunError } {
-    if std.sys.Env.var_non_empty("ANTHROPIC_API_KEY") is .Some(k) { return Credential { secret: k } }
-    if std.sys.Env.var_non_empty("ANTHROPIC_AUTH_TOKEN") is .Some(t) { return Credential { secret: t, bearer: true } }
-    fail RunError { message: "live runs need ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN). `rewind demo` works without one." }
-}
-
 priv fn cmd_boards(args: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
     let list = args.get_cloned(1) ?? ""
     if list.is_empty() { say("usage: rewind boards anthropic,figma [--keyword engineer]\n"); return 2 }

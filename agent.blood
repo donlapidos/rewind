@@ -4,6 +4,8 @@ namespace rewind
 /// What an agent run is asked to do.
 pub struct AgentSpec {
     pub model: str = "claude-opus-5-5"
+    /// Which API served the model (recorded for reference; replay never calls it).
+    pub provider: str = "anthropic"
     pub system: str
     pub task: str
     /// Tool definitions in Messages API form (an array of `{name, description, input_schema}`).
@@ -179,6 +181,7 @@ priv fn tool_result(id: str, text: str, is_error: bool) -> std.json.Value {
 pub fn spec_summary(spec: AgentSpec) -> std.json.Value {
     let o = std.json.object()
     o.push("model", jstr(spec.model))
+    o.push("provider", jstr(spec.provider))
     o.push("task", jstr(spec.task))
     o.push("system", jstr(spec.system))
     o.push("tools", spec.tools)
@@ -192,6 +195,7 @@ pub fn spec_summary(spec: AgentSpec) -> std.json.Value {
 pub fn spec_from_summary(v: std.json.Value) -> AgentSpec {
     AgentSpec {
         model: field_str(v, "model"),
+        provider: field_str(v, "provider"),
         task: field_str(v, "task"),
         system: field_str(v, "system"),
         tools: field(v, "tools"),
