@@ -155,14 +155,29 @@ pub fn replay_run(dir: str, id: str, opts: ReplayOptions) -> ReplayResult needs 
     let path = if opts.save { run_path(dir, new_id) } else { "" }
     let percent = if opts.chaos_seed == 0 { 0 } else { opts.percent }
     // Replays run on a virtual clock: retry backoff costs no real time.
-    let r = provide {
-        std.sys.Clock.Fixed, Journal.Tape(original.clone(), path), Chaos.Seeded(opts.chaos_seed, percent),
-        Model.Offline, Model.Taped, Model.Flaky,
-        Tools.Offline, Tools.Taped, Tools.Flaky,
-    } {
-        Journal.record(Event { kind: "replay_of", name: id.clone(), request: replay_options_json(opts) })
-        let outcome = run_agent(spec)
-        (outcome, Journal.snapshot())
+    // The incident is canned end to end, so once a changed prompt sends it off the tape it carries
+    // on with the canned model and tools: you can see what the fix does. Real runs stay offline.
+    let story = spec.model == STORY_MODEL
+    let r = if story {
+        provide {
+            std.sys.Clock.Fixed, Journal.Tape(original.clone(), path), Chaos.Seeded(opts.chaos_seed, percent),
+            Model.Story, Model.Taped, Model.Flaky,
+            Tools.Story, Tools.Taped, Tools.Flaky,
+        } {
+            Journal.record(Event { kind: "replay_of", name: id.clone(), request: replay_options_json(opts) })
+            let outcome = run_agent(spec)
+            (outcome, Journal.snapshot())
+        }
+    } else {
+        provide {
+            std.sys.Clock.Fixed, Journal.Tape(original.clone(), path), Chaos.Seeded(opts.chaos_seed, percent),
+            Model.Offline, Model.Taped, Model.Flaky,
+            Tools.Offline, Tools.Taped, Tools.Flaky,
+        } {
+            Journal.record(Event { kind: "replay_of", name: id.clone(), request: replay_options_json(opts) })
+            let outcome = run_agent(spec)
+            (outcome, Journal.snapshot())
+        }
     }
     ReplayResult { id: new_id, original: id.clone(), verdict: compare_runs(original, r.1), outcome: r.0 }
 }

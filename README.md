@@ -4,7 +4,18 @@
 replays any run offline in milliseconds, pinpoints the exact step where a prompt change alters
 behavior, and breaks runs on purpose to prove the agent survives API overloads and network failures.
 
-![The Rewind dashboard: a recorded job-scout run with a built-in guide to watching, replaying, stress-testing and changing it](docs/dashboard.jpg)
+![The Rewind dashboard playing back a recorded incident: the job board timed out on one role, and the agent's saved shortlist scores that role 9/10 with invented requirements, highlighted in red](docs/dashboard.jpg)
+
+## Learn it by fixing a bug (two minutes, no API key)
+
+`rewind serve` opens on **the incident**: a recorded job-scout run that went wrong. The job board timed
+out on one role, the agent never read it, and it scored it 9/10 anyway with requirements it made up.
+The dashboard plays the run back like video, step by step, with the failure flagged on the timeline.
+You find the bad step, add one line to the agent's instructions, rerun it, and watch the two runs
+split at the exact step where your fix changed its decision. Then you storm-test the fix: 30 replays
+with random outages, each one checked against the original answer.
+
+![The original run and the fixed run on two tracks that split at the step where the fix took effect](docs/divergence.jpg)
 
 ## The problem
 
@@ -22,15 +33,14 @@ what changed, and you only find out how the agent handles an outage when there i
 | **⑂ Divergence** | Change the prompt (or the code) and replay. The tape only answers requests it has seen, so Rewind shows the exact call where behavior forks, with a line diff of what changed. |
 | **⚡ Chaos** | Replay under seeded fault plans that inject 529 overloads and connection resets, and check the run still ends exactly the same way. 50 plans run in about 0.1 s. |
 
-![Replay and stress-test results: reproduced exactly with zero AI calls, and 24 of 24 stress tests passed](docs/results.jpg)
-
-![A replay with an edited system prompt diverges at the first model call; the diff shows the changed line](docs/divergence.jpg)
+![A storm test: 30 replays of the fixed run, each lane marking injected outages and retries, all giving the same answer](docs/results.jpg)
 
 ## Try it (no API key needed)
 
 ```sh
 blood build rewind.main -o rewind.exe
 
+rewind story                     # record the incident: a run that goes wrong, to fix in the dashboard
 rewind demo                      # record a scripted job-scout run with injected faults
 rewind replay <run-id>           # IDENTICAL: 10 effects served from tape, 0 API calls
 rewind chaos <run-id> --seeds 50 # 50/50 fault plans reproduced the original run exactly
@@ -120,7 +130,7 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
 
 ### Tested properties
 
-`blood test` runs the suite (16 tests). The core claims are tests, not demos:
+`blood test` runs the suite (20 tests). The core claims are tests, not demos:
 
 - a recorded run replays offline with every effect served from the tape and zero live calls
 - changing the system prompt makes replay report divergence at effect 0
@@ -128,6 +138,8 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
   `blood test -k survives --seeds 500` checks 500 fault plans)
 - traces survive a JSON Lines round trip
 - a run recorded through an OpenAI-style provider replays offline exactly and survives a chaos sweep
+- the incident replays identically; a prompt that says what to do when a tool fails stops the
+  invented score, and an unrelated prompt change does not
 
 ## Layout
 
@@ -141,7 +153,9 @@ provide { .., Chaos.Seeded(seed, 40), Model.Offline, Model.Taped, Model.Flaky, T
 | `providers.blood` | `Model.OpenAICompat` and `Model.Live`: OpenAI, OpenRouter, Gemini, Groq, Ollama and other OpenAI-compatible APIs |
 | `jobscout.blood` | The job-scout tools (Greenhouse public API) and prompt |
 | `store.blood` | Runs on disk, summaries, `replay_run` |
-| `dashboard.blood`, `dashboard_html.blood` | The local web dashboard (HTTP API + one-file UI) |
+| `dashboard.blood` | The local web dashboard's HTTP API |
+| `ui/dashboard.html` | The dashboard page; `node ui/embed.mjs` writes it into `dashboard_html.blood` |
+| `story.blood` | The incident: a canned, prompt-aware run that goes wrong, for learning Rewind by fixing it |
 | `mcp_server.blood` | The MCP server |
 | `main.blood` | The CLI |
 | `demo.blood` | The scripted demo (canned model and tools) |

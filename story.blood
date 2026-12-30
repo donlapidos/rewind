@@ -1,0 +1,122 @@
+/// The incident: a scripted run that goes wrong, for learning Rewind by fixing a real-looking bug.
+///
+/// The job board times out on one of the two roles. With the original prompt the agent writes the
+/// report anyway and scores the role it never read, inventing the requirements it "meets". Change the
+/// prompt so the agent knows what to do when a tool fails, rerun, and it reports honestly instead.
+/// The model is canned but prompt-aware; the loop, recording, replay and comparison are all real.
+namespace rewind
+
+pub const STORY_MODEL: str = "scripted-incident"
+
+priv fn sr(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// Does this prompt tell the agent what to do when a tool fails or it lacks the facts?
+pub fn story_prompt_fixed(system: str) -> bool {
+    // only what the person added counts: the original prompt already says "do not invent"
+    let s = system.lower().replace(SCOUT_SYSTEM.lower(), "")
+    if s.trim().is_empty() { return false }
+    for w in ["fail", "error", "couldn", "could not", "can't read", "cannot read", "not read", "unread", "never score", "don't score", "do not score", "guess", "make up", "made up", "invent", "fabricat", "missing"] {
+        if s.contains(w) { return true }
+    }
+    false
+}
+
+/// How many turns the model has taken so far in this request.
+priv fn story_turn(req: std.json.Value) -> u64 {
+    let n: u64 = 0
+    for m in items(field(req, "messages")) {
+        if field_str(m, "role") == "assistant" { n += 1 }
+    }
+    n
+}
+
+/// The canned model: the same first three turns either way, then honest or not depending on the prompt.
+pub layer Model.Story: Model {
+    fn complete(req: std.json.Value) -> std.json.Value fails { ModelError } {
+        let turn = story_turn(req)
+        let fixed = story_prompt_fixed(field_str(req, "system"))
+        match turn {
+            0 => sr(r#"{"id":"msg_s1","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"tool_use",
+                    "content":[{"type":"text","text":"I'll start by reading the resume."},
+                               {"type":"tool_use","id":"toolu_s1","name":"read_resume","input":{}}],
+                    "usage":{"input_tokens":1450,"output_tokens":42}}"#)
+            1 => sr(r#"{"id":"msg_s2","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"tool_use",
+                    "content":[{"type":"text","text":"Infrastructure and automation background. Let me look at Acme's platform roles."},
+                               {"type":"tool_use","id":"toolu_s2","name":"list_jobs","input":{"board":"acme","keyword":"platform"}}],
+                    "usage":{"input_tokens":2210,"output_tokens":51}}"#)
+            2 => sr(r#"{"id":"msg_s3","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"tool_use",
+                    "content":[{"type":"text","text":"Two roles look promising. Opening both."},
+                               {"type":"tool_use","id":"toolu_s3","name":"get_job","input":{"board":"acme","job_id":101}},
+                               {"type":"tool_use","id":"toolu_s4","name":"get_job","input":{"board":"acme","job_id":102}}],
+                    "usage":{"input_tokens":2480,"output_tokens":77}}"#)
+            3 => {
+                if fixed {
+                    sr(r##"{"id":"msg_s4f","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"tool_use",
+                        "content":[{"type":"text","text":"Role 102 failed to load, so I can't score it honestly. I'll report the one I read and flag the other."},
+                                   {"type":"tool_use","id":"toolu_s5f","name":"save_report","input":{"markdown":"# Shortlist\n\n## 1. Platform Engineer, Developer Tools (9/10)\nMeets: CI/CD automation, Azure, TypeScript.\nGap: no Kubernetes operator experience.\nNote: I build internal automation that saves teams hours a week, and would love to bring that to Acme's developer platform.\n\n## Not scored: Senior Platform Engineer, Data\nThe job board timed out, so I could not read this role. Worth a manual look."}}],
+                        "usage":{"input_tokens":3950,"output_tokens":240}}"##)
+                } else {
+                    sr(r##"{"id":"msg_s4","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"tool_use",
+                        "content":[{"type":"tool_use","id":"toolu_s5","name":"save_report","input":{"markdown":"# Shortlist\n\n## 1. Senior Platform Engineer, Data (9/10)\nMeets: Spark, streaming pipelines, Scala, cloud data warehouses.\nNote: My years running Spark in production make me a natural fit for your streaming platform.\n\n## 2. Platform Engineer, Developer Tools (8/10)\nMeets: CI/CD automation, Azure, TypeScript.\nGap: no Kubernetes operator experience.\nNote: I build internal automation that saves teams hours a week."}}],
+                        "usage":{"input_tokens":3950,"output_tokens":290}}"##)
+                }
+            }
+            _ => {
+                if fixed {
+                    sr(r#"{"id":"msg_s5f","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"end_turn",
+                        "content":[{"type":"text","text":"Saved a shortlist of 1 role: Platform Engineer, Developer Tools (9/10). The data role couldn't be loaded (the board timed out), so I left it unscored rather than guess."}],
+                        "usage":{"input_tokens":4300,"output_tokens":52}}"#)
+                } else {
+                    sr(r#"{"id":"msg_s5","type":"message","role":"assistant","model":"scripted-incident","stop_reason":"end_turn",
+                        "content":[{"type":"text","text":"Saved a shortlist of 2 roles. Best match: Senior Platform Engineer, Data (9/10): your Spark and streaming experience is a natural fit."}],
+                        "usage":{"input_tokens":4300,"output_tokens":48}}"#)
+                }
+            }
+        }
+    }
+}
+
+/// The incident's tools: the same canned board as the demo, except role 102 times out.
+pub layer Tools.Story: Tools {
+    fn call(name: str, input: std.json.Value) -> str fails { ToolError } {
+        match name {
+            "read_resume" => DEMO_RESUME
+            "list_jobs" => "2 roles on acme\n101 | Platform Engineer, Developer Tools | Remote (US)\n102 | Senior Platform Engineer, Data | New York, NY"
+            "get_job" => {
+                if field_u64(input, "job_id") == 101 { DEMO_JOB_101 } else {
+                    fail ToolError { message: "get_job acme/102: upstream timed out after 30s" }
+                }
+            }
+            "save_report" => "saved (demo: nothing written)"
+            _ => { fail ToolError { message: "unknown tool $name" } }
+        }
+    }
+}
+
+/// The spec the incident is recorded with.
+pub fn story_spec() -> AgentSpec {
+    AgentSpec {
+        model: STORY_MODEL,
+        system: SCOUT_SYSTEM,
+        task: scout_task(["acme"], "platform engineering", 2),
+        tools: std.json.Value.parse(SCOUT_TOOLS) ?? std.json.Value.Null,
+    }
+}
+
+/// Records the incident into `dir` under `id` and returns its outcome.
+pub fn record_story(dir: str, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+    provide {
+        std.sys.Clock.Fixed, Journal.Tape([], run_path(dir, id)),
+        Model.Story, Model.Taped, Tools.Story, Tools.Taped,
+    } {
+        run_agent(story_spec())
+    }
+}
+
+/// Makes sure the runs folder has an incident to learn from; records one if it has none.
+pub fn ensure_story(dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    for r in list_runs(dir) {
+        if r.model == STORY_MODEL && r.replay_of.is_empty() { return }
+    }
+    let _ = record_story(dir, "${new_run_id()}-incident")
+}

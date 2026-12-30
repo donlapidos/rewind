@@ -1,0 +1,40 @@
+namespace rewind
+
+test "the incident scores a role it never read" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("runs") ?? ()
+        let o = record_story("runs", "s1")
+        assert o.final_text.contains("Spark")
+        let events = load_run("runs", "s1") ?? []
+        let failed = false
+        for e in events { if e.kind == "tool" && !e.error.is_empty() { failed = true } }
+        assert failed
+    }
+}
+
+test "replaying the incident unchanged is identical" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("runs") ?? ()
+        let _ = record_story("runs", "s2")
+        let r = replay_run("runs", "s2", ReplayOptions { save: false }) ?? ReplayResult { id: "", original: "", verdict: Verdict { identical: false }, outcome: Outcome {} }
+        assert r.verdict.identical
+    }
+}
+
+test "a prompt that says what to do when a tool fails fixes the incident" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("runs") ?? ()
+        let _ = record_story("runs", "s3")
+        let fix = "$SCOUT_SYSTEM\nIf a tool fails, say you couldn't read that role and never score it."
+        let r = replay_run("runs", "s3", ReplayOptions { system: fix, save: false }) ?? ReplayResult { id: "", original: "", verdict: Verdict { identical: true }, outcome: Outcome {} }
+        assert !r.verdict.identical
+        assert !r.outcome.final_text.contains("Spark")
+        assert r.outcome.final_text.contains("couldn't be loaded")
+    }
+}
+
+test "an unrelated prompt change leaves the incident broken" {
+    assert !story_prompt_fixed("$SCOUT_SYSTEM\nBe concise.")
+    assert !story_prompt_fixed(SCOUT_SYSTEM)
+    assert story_prompt_fixed("$SCOUT_SYSTEM\nNever guess a requirement.")
+}

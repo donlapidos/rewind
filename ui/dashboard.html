@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rewind · a flight recorder for AI agents</title>
+<style>
+  /* A flight recorder is painted orange so it can be found in the wreckage. So is this one. */
+  :root {
+    --bg: #0b0c0f; --deck: #111317; --panel: #15181d; --panel2: #1c2027; --line: #252a32; --line2: #333944;
+    --text: #ecebe7; --dim: #a7a9b0; --faint: #767a84;
+    --box: #ff6a1a; --box-2: #ff8f4d;
+    --model: #b49cff; --tool: #38d6c2; --fault: #ff5d5d; --retry: #ffc24a; --ok: #5fe39a; --split: #ff6a1a;
+    --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    --ease: cubic-bezier(.16, 1, .3, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+  button, textarea, select { font: inherit; color: inherit; }
+  ::selection { background: rgba(255,106,26,.35); color: #fff; }
+  :focus-visible { outline: 2px solid var(--box); outline-offset: 2px; border-radius: 6px; }
+  * { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- frame ---------- */
+  .app { display: grid; grid-template-columns: 330px minmax(0, 1fr) 360px; grid-template-rows: 56px minmax(0, 1fr) auto; height: 100vh; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 18px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--deck); }
+  .brand { display: flex; align-items: center; gap: 10px; font: 600 17px/1 var(--display); letter-spacing: .01em; }
+  .brand b { width: 26px; height: 18px; border-radius: 4px; background: var(--box); position: relative; box-shadow: inset 0 -3px 0 rgba(0,0,0,.25); }
+  .brand b::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: #2a1205; animation: rec 1.6s infinite; }
+  @keyframes rec { 50% { background: #fff1e6; box-shadow: 0 0 8px #fff1e6; } }
+  .brand small { font: 400 12px/1 var(--sans); color: var(--faint); letter-spacing: 0; }
+  .runs { display: flex; gap: 6px; overflow-x: auto; flex: 1; padding: 4px 0; }
+  .runs button { flex: none; display: flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; cursor: pointer; color: var(--dim); font-size: 13px; }
+  .runs button:hover { color: var(--text); border-color: var(--line2); }
+  .runs button.on { color: var(--text); border-color: var(--box); background: rgba(255,106,26,.08); }
+  .runs button i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+  .runs button i.bad { background: var(--fault); } .runs button i.good { background: var(--ok); } .runs button i.rep { background: var(--model); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; border: 1px solid var(--line2); background: var(--panel2); cursor: pointer; font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .btn:hover { border-color: var(--faint); }
+  .btn.hot { background: var(--box); border-color: var(--box); color: #1d0c02; }
+  .btn.hot:hover { background: var(--box-2); }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  /* ---------- case file (left) ---------- */
+  .case { border-right: 1px solid var(--line); overflow-y: auto; padding: 20px 18px 28px; background: var(--deck); }
+  .case h2 { font: 600 20px/1.2 var(--display); margin: 2px 0 6px; letter-spacing: -.01em; }
+  .case .lede { color: var(--dim); margin: 0 0 18px; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; font: 600 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--box); }
+  .steps { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+  .steps li { position: relative; padding: 0 0 18px 38px; counter-increment: s; }
+  .steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 12px/1 var(--mono); border: 1px solid var(--line2); color: var(--faint); background: var(--panel); }
+  .steps li::after { content: ""; position: absolute; left: 11.5px; top: 28px; bottom: 4px; width: 1px; background: var(--line); }
+  .steps li:last-child::after { display: none; }
+  .steps li.now::before { border-color: var(--box); color: var(--box); box-shadow: 0 0 0 4px rgba(255,106,26,.12); }
+  .steps li.done::before { content: "✓"; background: var(--ok); border-color: var(--ok); color: #06210f; }
+  .steps h3 { margin: 2px 0 4px; font: 600 14.5px/1.3 var(--sans); }
+  .steps li:not(.now) h3 { color: var(--dim); }
+  .steps p { margin: 0 0 10px; color: var(--dim); font-size: 13px; }
+  .steps li:not(.now) p, .steps li:not(.now) .act { display: none; }
+  .steps li.done p { display: none; }
+  .act { display: flex; flex-wrap: wrap; gap: 8px; }
+  textarea.prompt { width: 100%; min-height: 150px; resize: vertical; padding: 10px; border-radius: 8px; border: 1px solid var(--line2); background: #0d0f12; font: 12px/1.5 var(--mono); color: var(--text); margin-bottom: 8px; }
+  .added { color: var(--ok); font: 12px/1.4 var(--mono); padding: 6px 8px; border-left: 2px solid var(--ok); background: rgba(95,227,154,.06); margin: 0 0 8px; }
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 18px; }
+  .fact { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .fact b { display: block; font: 600 20px/1.1 var(--mono); }
+  .fact span { font-size: 12px; color: var(--faint); }
+  .claim { margin: 0 0 14px; padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 13.5px; }
+  .claim q { quotes: "“" "”"; color: var(--text); }
+  .claim .why { display: block; margin-top: 8px; color: var(--fault); font-size: 12.5px; }
+
+  /* ---------- monitor (center) ---------- */
+  .monitor { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .screen { flex: 1; min-height: 0; overflow: auto; padding: 26px 30px; display: grid; gap: 18px; align-content: start; background: radial-gradient(ellipse at 50% -20%, rgba(255,106,26,.06), transparent 60%); }
+  .screen.two { grid-template-columns: 1fr 1fr; }
+  .col-h { display: flex; align-items: center; justify-content: space-between; font: 600 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-bottom: 10px; }
+  .col-h.b { color: var(--ok); }
+  .frame { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; animation: in .35s var(--ease); }
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  .frame.same { opacity: .55; }
+  .fh { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font: 600 11.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+  .fh .tc { margin-left: auto; color: var(--faint); letter-spacing: .04em; }
+  .src { padding: 3px 7px; border-radius: 4px; font-size: 10px; letter-spacing: .08em; background: var(--panel2); color: var(--dim); }
+  .src.live { background: repeating-linear-gradient(135deg, rgba(95,227,154,.22) 0 4px, rgba(95,227,154,.08) 4px 8px); color: var(--ok); }
+  .fb { padding: 18px 20px 20px; }
+  .say { font: 400 19px/1.45 var(--display); margin: 0 0 14px; }
+  .say::before { content: "“"; color: var(--faint); margin-right: 2px; }
+  .say::after { content: "”"; color: var(--faint); }
+  .call { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 9px; background: var(--panel2); margin-top: 8px; font-size: 13.5px; }
+  .call b { font-family: var(--mono); color: var(--tool); font-weight: 600; }
+  .arg { font: 12px/1 var(--mono); padding: 4px 7px; border-radius: 5px; background: #0d0f12; color: var(--dim); }
+  .paper { white-space: pre-wrap; font: 13px/1.55 var(--mono); background: #0d0f12; border-radius: 9px; padding: 14px 16px; max-height: 300px; overflow: auto; color: #d9d6cf; margin: 0; }
+  .err { padding: 14px 16px; border-radius: 9px; background: rgba(255,93,93,.08); border: 1px solid rgba(255,93,93,.35); color: #ffb3b3; font: 13px/1.5 var(--mono); }
+  .err b { display: block; color: var(--fault); font: 600 11px/1 var(--mono); letter-spacing: .12em; margin-bottom: 6px; }
+  .report { background: #f3efe6; color: #1d1a16; border-radius: 9px; padding: 18px 22px; margin-top: 14px; font: 14px/1.5 var(--sans); }
+  .report h4 { margin: 14px 0 4px; font: 700 15px/1.3 var(--display); } .report h3 { margin: 0 0 4px; font: 700 18px/1.2 var(--display); }
+  .report p { margin: 2px 0; }
+  .report mark { background: rgba(255,93,93,.25); color: #8f1010; padding: 0 2px; border-radius: 3px; }
+  .note { font-size: 12.5px; color: var(--faint); margin-top: 10px; }
+  .empty { color: var(--faint); padding: 30px; text-align: center; border: 1px dashed var(--line2); border-radius: 14px; }
+
+  .k-model .fh { color: var(--model); } .k-tool .fh { color: var(--tool); } .k-fault .fh { color: var(--fault); } .k-retry .fh { color: var(--retry); } .k-end .fh { color: var(--box); }
+
+  /* ---------- transport + timeline (bottom) ---------- */
+  .deck { grid-column: 1 / -1; border-top: 1px solid var(--line); background: var(--deck); padding: 10px 18px 14px; }
+  .transport { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .tb { width: 34px; height: 30px; display: grid; place-items: center; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
+  .tb:hover { border-color: var(--line2); }
+  .tb.play { width: 44px; background: var(--box); border-color: var(--box); color: #1d0c02; }
+  .tcode { font: 600 13px/1 var(--mono); margin-left: 10px; color: var(--dim); }
+  .tcode b { color: var(--text); }
+  .legend { margin-left: auto; display: flex; gap: 14px; font-size: 12px; color: var(--faint); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .tracks { position: relative; overflow-x: auto; padding: 8px 0 2px; }
+  .track { display: flex; gap: 3px; align-items: stretch; height: 46px; margin-bottom: 6px; position: relative; }
+  .tl { flex: none; width: 74px; display: flex; align-items: center; font: 600 10.5px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+  .track.b .tl { color: var(--ok); }
+  .clip { position: relative; flex: 1 0 58px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; display: flex; flex-direction: column; justify-content: flex-end; padding: 5px 7px; font: 600 10.5px/1.15 var(--mono); color: rgba(0,0,0,.72); overflow: visible; transition: transform .2s var(--ease), filter .2s; }
+  .clip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; z-index: 1; }
+  .clip:hover { filter: brightness(1.12); }
+  .clip.c-model { background: var(--model); } .clip.c-tool { background: var(--tool); } .clip.c-fault { background: var(--fault); } .clip.c-retry { background: var(--retry); }
+  .clip.c-end { background: var(--panel2); color: var(--box); border-color: var(--line2); }
+  .clip.c-tool.bad { background: repeating-linear-gradient(135deg, var(--fault) 0 6px, #d64545 6px 12px); }
+  .clip.live::after { content: ""; position: absolute; inset: 0; border-radius: 5px; background: repeating-linear-gradient(135deg, rgba(255,255,255,.22) 0 3px, transparent 3px 7px); }
+  .clip.at { transform: translateY(-4px); box-shadow: 0 0 0 2px var(--text), 0 8px 18px rgba(0,0,0,.5); }
+  .clip.after { opacity: .5; }
+  .track.flags { height: 16px; margin-bottom: 4px; }
+  .fcell { flex: 1 0 58px; position: relative; }
+  .flag { position: absolute; bottom: 2px; left: 4px; font: 700 9.5px/1 var(--mono); color: var(--fault); letter-spacing: .06em; white-space: nowrap; pointer-events: none; }
+  .flag::before { content: "▼ "; }
+  .splitline { position: absolute; top: 18px; bottom: 0; width: 2px; background: var(--split); box-shadow: 0 0 12px var(--split); pointer-events: none; transition: left .4s var(--ease); }
+  .splitline em { position: absolute; top: 47px; left: 6px; background: var(--deck); padding: 1px 4px; border-radius: 3px; font-size: 9.5px; font: 700 10px/1 var(--mono); font-style: normal; color: var(--split); letter-spacing: .1em; white-space: nowrap; text-transform: uppercase; }
+
+  /* ---------- inspector (right) ---------- */
+  .insp { border-left: 1px solid var(--line); overflow-y: auto; padding: 18px; background: var(--deck); }
+  .insp h4 { font: 600 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; }
+  .insp details { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 10px; background: var(--panel); }
+  .insp summary { cursor: pointer; padding: 10px 12px; font: 600 12px/1 var(--mono); color: var(--dim); }
+  .insp pre { margin: 0; padding: 0 12px 12px; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; color: #cfccc5; max-height: 380px; overflow: auto; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 12.5px; margin-bottom: 14px; }
+  .kv dt { color: var(--faint); } .kv dd { margin: 0; font-family: var(--mono); word-break: break-all; }
+  .j-k { color: #9ecbff; } .j-s { color: #b7e4a4; } .j-n { color: #ffcf8a; }
+
+  /* ---------- storm ---------- */
+  .storm { position: fixed; inset: 0; z-index: 20; background: rgba(5,6,8,.86); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 30px; }
+  .storm[hidden] { display: none; }
+  .storm-card { width: min(980px, 100%); max-height: 100%; overflow: auto; background: var(--deck); border: 1px solid var(--line2); border-radius: 16px; padding: 24px 26px; }
+  .storm-card h2 { font: 600 24px/1.2 var(--display); margin: 4px 0 6px; }
+  .storm-card .lede { color: var(--dim); margin: 0 0 18px; max-width: 70ch; }
+  .lanes { display: grid; gap: 5px; }
+  .lane { display: grid; grid-template-columns: 64px 1fr 150px; align-items: center; gap: 12px; opacity: 0; animation: lane .4s var(--ease) forwards; }
+  @keyframes lane { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
+  .lane .seed { font: 12px/1 var(--mono); color: var(--faint); }
+  .lane .bar { position: relative; height: 18px; border-radius: 5px; background: var(--panel2); overflow: hidden; }
+  .lane .bar i { position: absolute; top: 3px; bottom: 3px; width: 4px; border-radius: 2px; }
+  .lane .bar i.f { background: var(--fault); } .lane .bar i.r { background: var(--retry); }
+  .lane .bar::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 6px; background: var(--ok); }
+  .lane.bad .bar::after { background: var(--fault); }
+  .lane .v { font: 600 12px/1 var(--mono); color: var(--ok); }
+  .lane.bad .v { color: var(--fault); }
+  .storm-sum { display: flex; gap: 26px; margin: 18px 0 0; padding-top: 16px; border-top: 1px solid var(--line); }
+  .storm-sum b { display: block; font: 600 26px/1 var(--mono); }
+  .storm-sum span { font-size: 12px; color: var(--faint); }
+  .toast { position: fixed; top: 66px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line2); padding: 10px 16px; border-radius: 10px; z-index: 30; display: none; }
+
+  @media (max-width: 1180px) { .app { grid-template-columns: 300px minmax(0, 1fr); } .insp { display: none; } }
+  @media (max-width: 820px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: 56px auto minmax(60vh, 1fr) auto; height: auto; }
+    .case { border-right: 0; border-bottom: 1px solid var(--line); }
+    .screen.two { grid-template-columns: 1fr; } .legend { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><b aria-hidden="true"></b>rewind <small>flight recorder for AI agents</small></div>
+    <nav class="runs" id="runs" aria-label="Recorded runs"></nav>
+    <button class="btn" id="stormBtn" title="Replay this run many times with simulated outages">⚡ Storm test</button>
+  </header>
+  <aside class="case" id="case" aria-label="Case file"></aside>
+  <main class="monitor">
+    <div class="screen" id="screen" aria-live="polite"></div>
+  </main>
+  <aside class="insp" id="insp" aria-label="Inspector"></aside>
+  <section class="deck" aria-label="Timeline">
+    <div class="transport">
+      <button class="tb" id="first" title="First step (Home)">⏮</button>
+      <button class="tb" id="prev" title="Previous step (←)">◀</button>
+      <button class="tb play" id="play" title="Play / pause (Space)">▶</button>
+      <button class="tb" id="next" title="Next step (→)">▶▶</button>
+      <span class="tcode" id="tcode"></span>
+      <div class="legend"><span><i style="background:var(--model)"></i>AI decides</span><span><i style="background:var(--tool)"></i>Tool runs</span><span><i style="background:var(--fault)"></i>Failure</span><span><i style="background:var(--retry)"></i>Retry</span><span><i style="background:repeating-linear-gradient(135deg,#888 0 3px,#444 3px 6px)"></i>Ran live (not from the recording)</span></div>
+    </div>
+    <div class="tracks" id="tracks"></div>
+  </section>
+</div>
+<div class="storm" id="storm" hidden><div class="storm-card" id="stormCard"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const FIX_LINE = "If a tool fails, say you couldn't read that role and never score it.";
+const TOOL_WORDS = { read_resume: "Read the resume", list_jobs: "List open roles", get_job: "Open a job posting", save_report: "Save the shortlist" };
+
+const S = { runs: [], a: null, b: null, at: 0, playing: null, done: new Set(JSON.parse(localStorage.getItem("rw.done") || "[]")), prompt: null };
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function toast(m) { const t = $("#toast"); t.textContent = m; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4200); }
+function done(k) { if (!S.done.has(k)) { S.done.add(k); localStorage.setItem("rw.done", JSON.stringify([...S.done])); } }
+
+/* ---------- reading a run ---------- */
+function stepsOf(events) {
+  const out = events.filter((e) => ["model", "tool", "fault", "retry"].includes(e.kind));
+  const end = events.find((e) => e.kind === "run_end");
+  out.push({ kind: "end", response: end ? end.response : null, final: end ? (end.response?.final_text || "") : "", report: lastReport(events) });
+  return out;
+}
+function lastReport(events) {
+  let md = "";
+  for (const e of events) if (e.kind === "tool" && e.name === "save_report") md = e.request?.markdown || md;
+  return md;
+}
+function content(e) { return Array.isArray(e.response?.content) ? e.response.content : []; }
+function sig(e) {
+  if (e.kind === "model") return "m:" + JSON.stringify(content(e).map((c) => c.type === "text" ? c.text : [c.name, c.input]));
+  if (e.kind === "tool") return "t:" + e.name + JSON.stringify(e.request) + (e.error || "");
+  if (e.kind === "end") return "e:" + e.final;
+  return e.kind + ":" + e.name;
+}
+function splitAt(a, b) { const n = Math.min(a.length, b.length); for (let i = 0; i < n; i++) if (sig(a[i]) !== sig(b[i])) return i; return a.length === b.length ? -1 : n; }
+function isStory(run) { return run?.summary?.model === "scripted-incident"; }
+function incidents(steps) {
+  const flags = {}; let broke = -1;
+  steps.forEach((e, i) => {
+    if (e.kind === "tool" && e.error) { flags[i] = "tool failed"; if (broke < 0) broke = i; }
+    if (e.kind === "tool" && e.name === "save_report" && broke >= 0 && !/not scored|could not read|couldn't/i.test(e.request?.markdown || "")) flags[i] = "kept going after it";
+  });
+  return flags;
+}
+
+/* ---------- loading ---------- */
+async function loadRuns() { S.runs = await api("/api/runs"); renderRuns(); }
+async function loadRun(id) { const d = await api(`/api/runs/${encodeURIComponent(id)}`); return { id, summary: d.summary, events: d.events, steps: stepsOf(d.events) }; }
+async function open(id, vs) {
+  stop();
+  S.a = await loadRun(id);
+  S.b = vs ? await loadRun(vs) : null;
+  S.prompt = null;
+  const flags = incidents(S.a.steps), first = Object.keys(flags)[0];
+  S.at = S.b ? Math.max(0, splitAt(S.a.steps, S.b.steps)) : (first === undefined ? 0 : 0);
+  history.replaceState(null, "", "#" + id + (vs ? "~" + vs : ""));
+  render();
+}
+
+/* ---------- header ---------- */
+function runLabel(r) {
+  if (r.model === "scripted-incident" && !r.replay_of) return "The incident";
+  if (r.model === "scripted-incident") return "Your fix " + r.id.split("-r").pop();
+  if (r.replay_of) return "Replay " + r.id.split("-r").pop();
+  if (r.model === "scripted-demo") return "Demo run";
+  return r.model + " · " + r.id.slice(4, 13);
+}
+function runDot(r) {
+  if (r.stop === "error") return "bad";
+  if (r.model === "scripted-incident" && !r.replay_of) return "bad";
+  if (r.replay_of) return r.diverged ? "rep" : "good";
+  return "";
+}
+function renderRuns() {
+  const order = [...S.runs].sort((x, y) => (y.model === "scripted-incident") - (x.model === "scripted-incident"));
+  $("#runs").innerHTML = order.map((r) => `<button data-id="${esc(r.id)}" class="${S.a?.id === r.id || S.b?.id === r.id ? "on" : ""}" title="${esc(r.id)}"><i class="${runDot(r)}"></i>${esc(runLabel(r))}</button>`).join("");
+}
+$("#runs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; const r = S.runs.find((x) => x.id === b.dataset.id); if (r?.replay_of) open(r.replay_of, r.id); else open(b.dataset.id); });
+
+/* ---------- case file ---------- */
+function storyStage() {
+  const st = S.a.steps, flags = incidents(st), bad = +Object.keys(flags)[0];
+  if (S.b && isStory(S.b) && !/Spark/.test(S.b.summary.final_text || "")) return S.done.has("storm") ? 6 : 5;
+  if (S.b && isStory(S.b)) return 3;
+  if (!S.done.has("watch")) return 0;
+  if (!S.done.has("find")) return 1;
+  if (!S.done.has("next")) return 2;
+  return 3;
+}
+function renderCase() {
+  const el = $("#case");
+  if (!S.a) { el.innerHTML = ""; return; }
+  if (!isStory(S.a)) { el.innerHTML = runCase(); return; }
+  const stage = storyStage();
+  const s = (i, title, body, act) => `<li class="${i < stage ? "done" : i === stage ? "now" : ""}"><h3>${title}</h3><p>${body}</p>${i === stage && act ? `<div class="act">${act}</div>` : ""}</li>`;
+  const sys = S.prompt ?? (S.a.events.find((e) => e.kind === "run_start")?.request?.system || "");
+  el.innerHTML = `
+    <span class="tag">● Case file</span>
+    <h2>The agent lied on a job search</h2>
+    <p class="lede">A job-scout agent ran overnight and saved this:</p>
+    <div class="claim"><q>Best match: Senior Platform Engineer, Data (9/10): your Spark and streaming experience is a natural fit.</q>
+      <span class="why">The resume never mentions Spark. Rewind recorded the run, so you can find out why.</span></div>
+    <ol class="steps">
+      ${s(0, "Watch the run", "Press play and watch every decision the agent made, step by step. No AI is called: it plays from the recording.", `<button class="btn hot" onclick="play();done('watch');renderCase()">▶ Play the run</button>`)}
+      ${s(1, "Find the moment it went wrong", "There's a red flag on the timeline. Something failed, and the agent never mentioned it.", `<button class="btn hot" onclick="jumpFlag(0)">Jump to the failure</button>`)}
+      ${s(2, "See what it did next", "The job board timed out on role 102, so the agent never read it. Look at what it saved anyway.", `<button class="btn hot" onclick="jumpFlag(1)">Show what it saved</button>`)}
+      ${s(3, "Fix the instructions", "It scored a role it never read and invented the requirements. Tell it what to do when a tool fails, then rerun. Rewind runs it again with your new instructions and lines the two runs up, step by step.",
+        `<textarea class="prompt" id="sys" spellcheck="false" aria-label="The agent's instructions">${esc(sys)}</textarea>
+         ${sys.includes(FIX_LINE) ? `<div class="added">+ ${esc(FIX_LINE)}</div>` : ""}
+         <button class="btn" onclick="suggest()">Suggest a line</button><button class="btn hot" onclick="rerun()">⟲ Rerun with this</button>`)}
+      ${s(4, "Compare", "", "")}
+      ${s(5, "Compare the two runs", "Your fix ran every step again (striped). Up to the orange line the agent did exactly the same things; the split is where your instructions changed its decision. Step through both, then storm test the fix: does it hold when things break?", `<button class="btn hot" onclick="storm()">⚡ Storm test the fix</button>`)}
+      ${s(6, "Keep it as a test", "This recording is now a regression test. Run it in CI and the bug can't quietly come back:", `<code class="mono" style="display:block;padding:10px;background:#0d0f12;border-radius:8px;font-size:12px">rewind replay ${esc(S.b?.id || "")}</code>`)}
+    </ol>`;
+  el.querySelectorAll(".steps li")[4].remove(); // a spacer index so the numbers line up with stages
+}
+function runCase() {
+  const r = S.a.summary, b = S.b?.summary;
+  const fact = (v, k) => `<div class="fact"><b>${v}</b><span>${k}</span></div>`;
+  const verdict = S.b ? (splitAt(S.a.steps, S.b.steps) < 0 ? `<div class="claim" style="border-color:var(--ok)"><b style="color:var(--ok)">Identical.</b> The replay made the same ${S.b.steps.length - 1} moves and gave the same answer, from the recording alone.</div>` : `<div class="claim" style="border-color:var(--box)"><b style="color:var(--box)">The runs split at step ${splitAt(S.a.steps, S.b.steps) + 1}.</b> Everything before the orange line matches.${b.stop === "error" ? " This run can't continue offline from there: it would need the live model." : ""}</div>`) : "";
+  return `<span class="tag">● Run</span><h2>${esc(runLabel(r))}</h2><p class="lede">${esc(r.task || "")}</p>${verdict}
+    <div class="facts">${fact(r.model_calls, "AI calls")}${fact(r.tool_calls, "tool calls")}${fact(r.faults, "outages")}${fact(r.retries, "retries")}</div>
+    <div class="act" style="flex-direction:column;align-items:stretch">
+      <button class="btn hot" onclick="play()">▶ Play the run</button>
+      <button class="btn" onclick="replayPlain()">⟲ Replay from the recording</button>
+      <button class="btn" onclick="storm()">⚡ Storm test</button>
+    </div>
+    <p class="note">Replaying never calls the AI or any tool: every answer comes from the recording, so it's free, offline and exact.</p>`;
+}
+function jumpFlag(n) {
+  const keys = Object.keys(incidents(S.a.steps)).map(Number);
+  const i = keys[Math.min(n, keys.length - 1)];
+  if (i === undefined) return;
+  stop(); S.at = i; done(n === 0 ? "find" : "next"); render();
+}
+function suggest() { const t = $("#sys"); if (!t.value.includes(FIX_LINE)) t.value = t.value.trimEnd() + "\n" + FIX_LINE; S.prompt = t.value; renderCase(); }
+async function rerun() {
+  const sys = $("#sys").value; S.prompt = sys;
+  try {
+    const r = await api(`/api/runs/${encodeURIComponent(S.a.id)}/replay`, { system: sys });
+    await loadRuns(); await open(S.a.id, r.result.id); done("fix");
+    const fixed = !/Spark/.test(r.result.outcome.final_text || "");
+    toast(fixed ? "Fixed: the agent now flags the role it couldn't read." : "Still broken: the agent invented the score again. Try telling it what to do when a tool fails.");
+  } catch (e) { toast(e.message); }
+}
+async function replayPlain() {
+  try { const r = await api(`/api/runs/${encodeURIComponent(S.a.id)}/replay`, {}); await loadRuns(); await open(S.a.id, r.result.id); toast(`Replayed in ${r.elapsed_ms} ms with no AI calls.`); }
+  catch (e) { toast(e.message); }
+}
+
+/* ---------- monitor ---------- */
+function md(text, flagUnread) {
+  return text.split("\n").map((l) => {
+    let h = esc(l);
+    if (flagUnread) h = h.replace(/(Spark[^.]*|My years running Spark[^.]*)/g, "<mark>$1</mark>");
+    if (/^#{2} /.test(l)) return `<h4>${h.slice(3)}</h4>`;
+    if (l.startsWith("# ")) return `<h3>${h.slice(2)}</h3>`;
+    return l.trim() ? `<p>${h}</p>` : "";
+  }).join("");
+}
+function frame(e, i, n, run, same) {
+  if (!e) return `<div class="empty">This run has no step ${i + 1}.</div>`;
+  const tc = `${String(i + 1).padStart(2, "0")} / ${String(n).padStart(2, "0")}`;
+  const rep = !!run?.summary?.replay_of;
+  const src = !e.source ? "" : !rep ? `<span class="src">recorded</span>` : `<span class="src ${e.source === "live" ? "live" : ""}">${e.source === "tape" ? "from recording" : e.source === "live" ? "ran live" : e.source}</span>`;
+  const wrap = (k, title, body) => `<article class="frame k-${k} ${same ? "same" : ""}"><div class="fh">${title}${src}<span class="tc">${tc}</span></div><div class="fb">${body}</div></article>`;
+  if (e.kind === "model") {
+    const c = content(e), says = c.filter((x) => x.type === "text").map((x) => `<p class="say">${esc(x.text)}</p>`).join("");
+    const calls = c.filter((x) => x.type === "tool_use").map((x) => `<div class="call">decides to <b>${esc(x.name)}</b>${Object.entries(x.input || {}).filter(([k]) => k !== "markdown").map(([k, v]) => `<span class="arg">${esc(k)}: ${esc(v)}</span>`).join("")}${x.input?.markdown ? `<span class="arg">a report</span>` : ""}</div>`).join("");
+    return wrap("model", "◆ The AI decides", (says || `<p class="note" style="margin-top:0">No words this turn, just an action.</p>`) + calls);
+  }
+  if (e.kind === "tool") {
+    const args = Object.entries(e.request || {}).filter(([k]) => k !== "markdown").map(([k, v]) => `<span class="arg">${esc(k)}: ${esc(v)}</span>`).join("");
+    let body = `<div class="call" style="margin:0 0 12px"><b>${esc(e.name)}</b>${args}</div>`;
+    if (e.error) body += `<div class="err"><b>FAILED</b>${esc(e.error)}</div><p class="note">The agent got this error back… and carried on.</p>`;
+    else if (e.name === "save_report") body += `<div class="report">${md(e.request?.markdown || "", isStory(run))}</div>`;
+    else body += `<pre class="paper">${esc(e.response?.output || "")}</pre>`;
+    return wrap("tool", "▣ " + esc(TOOL_WORDS[e.name] || "Tool: " + e.name), body);
+  }
+  if (e.kind === "fault") return wrap("fault", "✕ Outage (simulated)", `<div class="err"><b>INJECTED</b>${esc(e.error)}</div>`);
+  if (e.kind === "retry") return wrap("retry", "↻ Retry", `<p class="say" style="font-size:16px">Waited ${(e.ms / 1000).toFixed(1)}s, then tried again.</p><p class="note">${esc(e.error)}</p>`);
+  const fin = e.final ? `<p class="say">${esc(e.final)}</p>` : `<p class="note">The run ended without an answer${run?.summary?.error ? ": " + esc(run.summary.error) : "."}</p>`;
+  return wrap("end", "■ Final answer", fin + (e.report ? `<div class="report">${md(e.report, isStory(run))}</div>` : ""));
+}
+function renderScreen() {
+  const el = $("#screen");
+  if (!S.a) { el.className = "screen"; el.innerHTML = `<div class="empty">No runs yet. Run <code>rewind story</code> or <code>rewind demo</code>.</div>`; return; }
+  const A = S.a.steps;
+  if (!S.b) { el.className = "screen"; el.innerHTML = frame(A[S.at], S.at, A.length, S.a, false); return; }
+  const B = S.b.steps, sp = splitAt(A, B), same = sp < 0 || S.at < sp;
+  el.className = "screen two";
+  el.innerHTML = `<div><div class="col-h"><span>Before · the recording</span></div>${frame(A[S.at], S.at, A.length, S.a, false)}</div>
+    <div><div class="col-h b"><span>After · ${isStory(S.b) ? "your fix" : "the replay"}</span><span>${same ? "same as before" : "different"}</span></div>${frame(B[S.at], S.at, B.length, S.b, false)}</div>`;
+}
+
+/* ---------- timeline ---------- */
+function clipLabel(e) {
+  if (e.kind === "model") { const t = content(e).find((x) => x.type === "tool_use"); return t ? "→ " + t.name : "AI"; }
+  if (e.kind === "tool") return e.name + (e.request?.job_id ? " " + e.request.job_id : "");
+  if (e.kind === "end") return "END";
+  return e.kind;
+}
+function track(run, cls, label, sp) {
+  const flags = incidents(run.steps);
+  const row = cls === "a" && Object.keys(flags).length ? `<div class="track flags"><div class="tl"></div>${run.steps.map((e, i) => `<div class="fcell">${flags[i] ? `<span class="flag">${flags[i]}</span>` : ""}</div>`).join("")}</div>` : "";
+  return row + `<div class="track ${cls}"><div class="tl">${label}</div>${run.steps.map((e, i) => `<div class="clip c-${e.kind} ${e.kind === "tool" && e.error ? "bad" : ""} ${e.source === "live" && run.summary.replay_of ? "live" : ""} ${i === S.at ? "at" : ""}" data-i="${i}" title="${esc(clipLabel(e))}"><span>${esc(clipLabel(e))}</span></div>`).join("")}</div>`;
+}
+function renderTracks() {
+  const el = $("#tracks");
+  if (!S.a) { el.innerHTML = ""; return; }
+  const sp = S.b ? splitAt(S.a.steps, S.b.steps) : -1;
+  el.innerHTML = track(S.a, "a", S.b ? "Before" : "Run") + (S.b ? track(S.b, "b", isStory(S.b) ? "Your fix" : "Replay") : "") + (S.b && sp >= 0 ? `<div class="splitline" id="split"><em>runs split here</em></div>` : "");
+  if (S.b && sp >= 0) requestAnimationFrame(() => { const c = el.querySelector(`.track.a .clip[data-i="${sp}"]`); if (c) $("#split").style.left = (c.offsetLeft - 3) + "px"; });
+  el.querySelector(".clip.at")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const n = Math.max(S.a.steps.length, S.b?.steps.length || 0);
+  $("#tcode").innerHTML = `STEP <b>${String(S.at + 1).padStart(2, "0")}</b> / ${String(n).padStart(2, "0")}`;
+}
+$("#tracks").addEventListener("click", (e) => { const c = e.target.closest(".clip"); if (!c) return; stop(); S.at = +c.dataset.i; render(); });
+
+/* ---------- inspector ---------- */
+function jhtml(v) {
+  return esc(JSON.stringify(v, null, 2)).replace(/(&quot;[^&]*?&quot;)(\s*:)/g, '<span class="j-k">$1</span>$2').replace(/: (&quot;.*?&quot;)(,?)$/gm, ': <span class="j-s">$1</span>$2').replace(/: (-?\d[\d.]*)(,?)$/gm, ': <span class="j-n">$1</span>$2');
+}
+function renderInsp() {
+  const el = $("#insp"), e = S.a?.steps[S.at];
+  if (!e) { el.innerHTML = ""; return; }
+  const req = e.kind === "model" ? { ...e.request, messages: `(${(e.request?.messages || []).length} messages: the conversation so far)`, tools: `(${(e.request?.tools || []).length} tools)` } : e.request;
+  el.innerHTML = `<h4>Inspector · step ${S.at + 1}</h4>
+    <dl class="kv"><dt>kind</dt><dd>${esc(e.kind)}</dd>${e.name ? `<dt>name</dt><dd>${esc(e.name)}</dd>` : ""}${e.fingerprint ? `<dt>fingerprint</dt><dd>${esc(e.fingerprint)}</dd>` : ""}${e.source ? `<dt>source</dt><dd>${esc(e.source)}</dd>` : ""}${e.ms ? `<dt>took</dt><dd>${e.ms} ms</dd>` : ""}</dl>
+    ${req !== undefined && req !== null ? `<details open><summary>Request</summary><pre>${jhtml(req)}</pre></details>` : ""}
+    ${e.response ? `<details ${e.kind === "model" ? "open" : ""}><summary>Response</summary><pre>${jhtml(e.response)}</pre></details>` : ""}
+    ${e.error ? `<details open><summary>Error</summary><pre>${esc(e.error)}</pre></details>` : ""}
+    <p class="note">The fingerprint is how replay matches a request to its recorded answer. Change anything in the request and it won't match.</p>`;
+}
+
+/* ---------- playback ---------- */
+function total() { return Math.max(S.a?.steps.length || 0, S.b?.steps.length || 0); }
+function render() { renderRuns(); renderCase(); renderScreen(); renderTracks(); renderInsp(); }
+function go(i) { S.at = Math.max(0, Math.min(total() - 1, i)); render(); }
+function play() {
+  if (S.playing) return stop();
+  if (S.at >= total() - 1) S.at = 0;
+  $("#play").textContent = "❚❚"; render();
+  S.playing = setInterval(() => { if (S.at >= total() - 1) return stop(); go(S.at + 1); }, 1500);
+}
+function stop() { clearInterval(S.playing); S.playing = null; $("#play").textContent = "▶"; }
+$("#play").onclick = play;
+$("#first").onclick = () => { stop(); go(0); };
+$("#prev").onclick = () => { stop(); go(S.at - 1); };
+$("#next").onclick = () => { stop(); go(S.at + 1); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("textarea, input")) return;
+  if (e.key === " ") { e.preventDefault(); play(); }
+  if (e.key === "ArrowRight") { stop(); go(S.at + 1); }
+  if (e.key === "ArrowLeft") { stop(); go(S.at - 1); }
+  if (e.key === "Home") { stop(); go(0); }
+  if (e.key === "Escape") $("#storm").hidden = true;
+});
+
+/* ---------- storm ---------- */
+async function storm() {
+  const run = S.b || S.a, n = 30;
+  const card = $("#stormCard"); $("#storm").hidden = false;
+  card.innerHTML = `<span class="tag">⚡ Storm test</span><h2>Replaying ${n} times with things breaking…</h2>`;
+  try {
+    const r = await api(`/api/runs/${encodeURIComponent(run.id)}/chaos`, { seeds: n, percent: 40 });
+    const all = r.passed === r.results.length;
+    card.innerHTML = `<span class="tag">⚡ Storm test · ${esc(runLabel(run.summary))}</span>
+      <h2>${all ? `Survived all ${r.results.length} storms.` : `${r.results.length - r.passed} of ${r.results.length} storms changed the outcome.`}</h2>
+      <p class="lede">Each lane is the same run replayed with random simulated outages: <span style="color:var(--fault)">red</span> is an outage, <span style="color:var(--retry)">amber</span> is the agent retrying. ${all ? "Every time, it recovered and gave exactly the same answer." : "Where a lane ends red, the agent gave a different answer."}</p>
+      <div class="lanes">${r.results.map((x, k) => lane(x, k)).join("")}</div>
+      <div class="storm-sum"><div><b>${r.total_faults}</b><span>outages injected</span></div><div><b>${r.passed}/${r.results.length}</b><span>same answer</span></div><div><b>${r.elapsed_ms} ms</b><span>for all of it, no AI calls</span></div><div style="margin-left:auto;align-self:center"><button class="btn" onclick="document.querySelector('#storm').hidden=true">Close</button></div></div>`;
+    if (isStory(run)) { done("storm"); renderCase(); }
+  } catch (e) { card.innerHTML = `<h2>Storm test failed</h2><p class="lede">${esc(e.message)}</p><button class="btn" onclick="document.querySelector('#storm').hidden=true">Close</button>`; }
+}
+function lane(x, k) {
+  const seq = [];
+  for (let j = 0; j < Math.max(x.faults, x.retries); j++) { if (j < x.faults) seq.push("f"); if (j < x.retries) seq.push("r"); }
+  const marks = seq.map((c, k) => `<i class="${c}" style="left:${((k + 0.5) / seq.length) * 92 + 2}%"></i>`);
+  return `<div class="lane ${x.identical ? "" : "bad"}" style="animation-delay:${k * 35}ms"><span class="seed">storm ${x.seed}</span><div class="bar">${marks.join("")}</div><span class="v">${x.identical ? "✓ same answer" : "✕ different"}</span></div>`;
+}
+$("#stormBtn").onclick = storm;
+$("#storm").addEventListener("click", (e) => { if (e.target.id === "storm") $("#storm").hidden = true; });
+
+/* ---------- start ---------- */
+(async () => {
+  await loadRuns();
+  const [h, vs] = decodeURIComponent(location.hash.slice(1)).split("~");
+  const story = S.runs.find((r) => r.model === "scripted-incident" && !r.replay_of);
+  const id = S.runs.some((r) => r.id === h) ? h : story?.id || S.runs[0]?.id;
+  if (id) await open(id, S.runs.some((r) => r.id === vs) ? vs : null); else render();
+})();
+</script>
+</body>
+</html>

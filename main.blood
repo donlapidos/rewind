@@ -11,6 +11,7 @@ pub const HELP: str = """
                    [--provider P] [--model ID] [--base-url URL] [--chaos SEED] [--percent N]
                                    run the job-scout agent live and record it
       rewind demo                  record a scripted demo run (no API key needed)
+      rewind story                 record the incident: a run that goes wrong, to fix in the dashboard
       rewind boards a,b[,c] [--keyword K]
                                    check Greenhouse board names (no API key needed)
       rewind list                  list recorded runs
@@ -36,6 +37,7 @@ pub fn main() -> u8 {
         match cmd {
             "scout" => cmd_scout(args)
             "demo" => cmd_demo()
+            "story" => cmd_story()
             "boards" => cmd_boards(args)
             "list" => cmd_list()
             "show" => cmd_show(args)
@@ -120,6 +122,16 @@ priv fn cmd_demo() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
     0
 }
 
+priv fn cmd_story() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let dir = runs_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let id = "${new_run_id()}-incident"
+    let outcome = record_story(dir, id)
+    print_outcome(outcome)
+    say("\nrecorded the incident as $id. Open it in the dashboard (rewind serve) and fix it.\n")
+    0
+}
+
 priv fn cmd_list() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let runs = list_runs(runs_dir())
     if runs.is_empty() { say("no runs yet: try `rewind demo` or `rewind scout`\n"); return 0 }
@@ -184,6 +196,7 @@ priv fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys
     let port = std.num.parse_u64(flag(args, "--port") ?? "7777") ?? 7777
     let dir = runs_dir()
     std.sys.Fs.make_dir_all(dir) ?? ()
+    ensure_story(dir)
     say("rewind dashboard on http://localhost:$port  (runs from $dir; Ctrl-C to stop)\n")
     provide { Dashboard.App(dir) } {
         http.serve_with(port.to_u16(), http.ServeOptions {}, { _ => .Continue }) catch {
