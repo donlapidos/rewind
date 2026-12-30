@@ -15,7 +15,7 @@ You find the bad step, add one line to the agent's instructions, rerun it, and w
 split at the exact step where your fix changed its decision. Then you storm-test the fix: 30 replays
 with random outages, each one checked against the original answer.
 
-![The original run and the fixed run on two tracks that split at the step where the fix took effect](docs/divergence.jpg)
+![Before and after side by side: the original shortlist invents a 9/10 score, the fixed run flags the role it could not read. On the timeline the fix track forks off in orange at the step where the new instructions took effect](docs/divergence.jpg)
 
 ## The problem
 
@@ -33,7 +33,7 @@ what changed, and you only find out how the agent handles an outage when there i
 | **⑂ Divergence** | Change the prompt (or the code) and replay. The tape only answers requests it has seen, so Rewind shows the exact call where behavior forks, with a line diff of what changed. |
 | **⚡ Chaos** | Replay under seeded fault plans that inject 529 overloads and connection resets, and check the run still ends exactly the same way. 50 plans run in about 0.1 s. |
 
-![A storm test: 30 replays of the fixed run, each lane marking injected outages and retries, all giving the same answer](docs/results.jpg)
+![A storm test: 30 replays of the fixed run, each lane counting injected outages and retries, all 30 giving the same answer in 23 ms with no AI calls](docs/results.jpg)
 
 ## Try it (no API key needed)
 
